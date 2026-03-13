@@ -5,14 +5,53 @@
 /** The four standard SATB voice parts */
 export type VoicePart = 'soprano' | 'alto' | 'tenor' | 'bass';
 
-/** A single measure/note in a voice part for playback */
+/**
+ * Note duration type for rendering.
+ * Maps to visual appearance:
+ *  - 'whole' = open head, no stem (4 beats in 4/4)
+ *  - 'half' = open head + stem (2 beats)
+ *  - 'quarter' = filled head + stem (1 beat)
+ *  - 'eighth' = filled head + stem + flag (0.5 beats)
+ *  - 'sixteenth' = filled head + stem + double flag (0.25 beats)
+ *  - 'dotted-half' = half + dot (3 beats)
+ *  - 'dotted-quarter' = quarter + dot (1.5 beats)
+ *  - 'dotted-eighth' = eighth + dot (0.75 beats)
+ */
+export type NoteType =
+  | 'whole'
+  | 'half'
+  | 'quarter'
+  | 'eighth'
+  | 'sixteenth'
+  | 'dotted-whole'
+  | 'dotted-half'
+  | 'dotted-quarter'
+  | 'dotted-eighth';
+
+/** A single note in a voice part */
 export interface Note {
-  /** MIDI note number (60 = middle C) */
+  /** MIDI note number (60 = middle C). 0 or undefined for rests. */
   midi: number;
-  /** Duration in beats */
+  /** Duration in beats (for audio playback timing) */
   duration: number;
   /** Rest instead of a sounded note */
   isRest?: boolean;
+  /** Visual note type for rendering (derived from duration if not set) */
+  noteType?: NoteType;
+  /** Lyric syllable aligned to this note (soprano only, for verse 1) */
+  syllable?: string;
+  /** Additional verse syllables: key = verse number (2, 3, 4...) */
+  verseSyllables?: Record<number, string>;
+  /** Whether this note is tied to the next note */
+  tieToNext?: boolean;
+  /** Whether this note starts a slur */
+  slurStart?: boolean;
+  /** Whether this note ends a slur */
+  slurEnd?: boolean;
+  /** Beam group ID: notes with the same beamGroup are beamed together */
+  beamGroup?: number;
+  /** Whether this note starts a new measure/bar */
+  barBefore?: boolean;
 }
 
 /** Voice part audio data for a hymn */

@@ -1,117 +1,242 @@
 /**
- * Audio synthesis engine for playing hymn voice parts.
+ * Audio engine for playing hymn voice parts.
  *
- * Generates PCM WAV audio buffers for each voice part, mixes active parts,
- * and plays the result via expo-av.
- *
- * Simple sine-wave synth — good for learning melodies.
- * In production, swap in a soundfont-based engine for richer timbre.
+ * Uses expo-av for native platforms and Web Audio API for web.
+ * Generates sine-wave PCM audio, encodes as WAV, and plays.
  */
 
-import { Audio } from 'expo-av';
-import { File, Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
+import { Audio, AVPlaybackStatus } from 'expo-av';
 import { Note, VoicePart, VoicePartData } from '../types';
 
 const SAMPLE_RATE = 22050;
 const AMPLITUDE = 0.3;
 
-/** Convert MIDI note number to frequency in Hz */
+/* ─── Synthesis ────────────────────────────────────────────── */
+
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-/**
- * Generate raw PCM samples (Float32) for a sequence of notes.
- */
 function renderVoice(notes: Note[], tempo: number): Float32Array {
   const samplesPerBeat = Math.floor((60 / tempo) * SAMPLE_RATE);
   const totalBeats = notes.reduce((sum, n) => sum + n.duration, 0);
-  const totalSamples = totalBeats * samplesPerBeat;
-  const buffer = new Float32Array(totalSamples);
+  const buffer = new Float32Array(totalBeats * samplesPerBeat);
 
   let offset = 0;
   for (const note of notes) {
-    const noteSamples = note.duration * samplesPerBeat;
-    if (note.isRest || note.midi === 0) {
-      offset += noteSamples;
-      continue;
-    }
-    const freq = midiToFreq(note.midi);
-    for (let i = 0; i < noteSamples; i++) {
-      const t = i / SAMPLE_RATE;
-      // Sine with envelope to reduce clicks
-      const envelope = Math.min(1, i / 200) * Math.min(1, (noteSamples - i) / 200);
-      buffer[offset + i] = Math.sin(2 * Math.PI * freq * t) * AMPLITUDE * envelope;
+    const noteSamples = Math.floor(note.duration * samplesPerBeat);
+    if (!note.isRest && note.midi > 0) {
+      const freq = midiToFreq(note.midi);
+      for (let i = 0; i < noteSamples; i++) {
+        const t = i / SAMPLE_RATE;
+        const env = Math.min(1, i / 200) * Math.min(1, (noteSamples - i) / 200);
+        buffer[offset + i] = Math.sin(2 * Math.PI * freq * t) * AMPLITUDE * env;
+      }
     }
     offset += noteSamples;
   }
-
   return buffer;
 }
 
-/**
- * Mix multiple Float32Array buffers together.
- */
 function mixBuffers(buffers: Float32Array[]): Float32Array {
   if (buffers.length === 0) return new Float32Array(0);
-  const maxLen = Math.max(...buffers.map(b => b.length));
-  const mixed = new Float32Array(maxLen);
+  const len = Math.max(...buffers.map(b => b.length));
+  const mix = new Float32Array(len);
   for (const buf of buffers) {
-    for (let i = 0; i < buf.length; i++) {
-      mixed[i] += buf[i];
-    }
+    for (let i = 0; i < buf.length; i++) mix[i] += buf[i];
   }
-  // Normalize
-  const count = buffers.length;
-  if (count > 1) {
-    for (let i = 0; i < mixed.length; i++) {
-      mixed[i] /= count;
-    }
+  if (buffers.length > 1) {
+    for (let i = 0; i < len; i++) mix[i] /= buffers.length;
   }
-  return mixed;
+  return mix;
 }
 
-/**
- * Encode Float32Array of PCM samples into WAV bytes (16-bit, mono).
- */
+/* ─── WAV encoding ─────────────────────────────────────────── */
+
 function encodeWAV(samples: Float32Array): Uint8Array {
   const numSamples = samples.length;
   const dataSize = numSamples * 2;
-  const fileSize = 44 + dataSize;
+  const buf = new ArrayBuffer(44 + dataSize);
+  const v = new DataView(buf);
 
-  const buffer = new ArrayBuffer(fileSize);
-  const view = new DataView(buffer);
+  const w = (off: number, str: string) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
+  w(0, 'RIFF');
+  v.setUint32(4, 36 + dataSize, true);
+  w(8, 'WAVE');
+  w(12, 'fmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, SAMPLE_RATE, true);
+  v.setUint32(28, SAMPLE_RATE * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  w(36, 'data');
+  v.setUint32(40, dataSize, true);
 
-  // WAV header
-  writeString(view, 0, 'RIFF');
-  view.setUint32(4, fileSize - 8, true);
-  writeString(view, 8, 'WAVE');
-  writeString(view, 12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);  // PCM
-  view.setUint16(22, 1, true);  // mono
-  view.setUint32(24, SAMPLE_RATE, true);
-  view.setUint32(28, SAMPLE_RATE * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeString(view, 36, 'data');
-  view.setUint32(40, dataSize, true);
-
-  // PCM data
   for (let i = 0; i < numSamples; i++) {
     const s = Math.max(-1, Math.min(1, samples[i]));
-    const val = s < 0 ? s * 0x8000 : s * 0x7FFF;
-    view.setInt16(44 + i * 2, val, true);
+    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
   }
-
-  return new Uint8Array(buffer);
+  return new Uint8Array(buf);
 }
 
-function writeString(view: DataView, offset: number, str: string) {
-  for (let i = 0; i < str.length; i++) {
-    view.setUint8(offset + i, str.charCodeAt(i));
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const len = bytes.length;
+  for (let i = 0; i < len; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+/* ─── Web Audio playback ───────────────────────────────────── */
+
+class WebAudioPlayer {
+  private ctx: AudioContext | null = null;
+  private source: AudioBufferSourceNode | null = null;
+  private startTime = 0;
+  private pauseOffset = 0;
+  private _isPlaying = false;
+  private pcmData: Float32Array = new Float32Array(0);
+  private _duration = 0;
+  private statusCb: ((pos: number, playing: boolean) => void) | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
+
+  async load(pcm: Float32Array) {
+    this.pcmData = pcm;
+    this._duration = pcm.length / SAMPLE_RATE;
+    this.ctx = this.ctx || new AudioContext({ sampleRate: SAMPLE_RATE });
+    this.pauseOffset = 0;
+    this._isPlaying = false;
+  }
+
+  async play() {
+    if (!this.ctx || this._isPlaying) return;
+    const audioBuffer = this.ctx.createBuffer(1, this.pcmData.length, SAMPLE_RATE);
+    const channel = audioBuffer.getChannelData(0);
+    channel.set(this.pcmData);
+    this.source = this.ctx.createBufferSource();
+    this.source.buffer = audioBuffer;
+    this.source.connect(this.ctx.destination);
+    this.source.start(0, this.pauseOffset);
+    this.startTime = this.ctx.currentTime - this.pauseOffset;
+    this._isPlaying = true;
+    this.source.onended = () => {
+      this._isPlaying = false;
+      this.pauseOffset = 0;
+      this.statusCb?.(0, false);
+      this.stopTimer();
+    };
+    this.startTimer();
+  }
+
+  async pause() {
+    if (!this.ctx || !this._isPlaying) return;
+    this.pauseOffset = this.ctx.currentTime - this.startTime;
+    this.source?.stop();
+    this._isPlaying = false;
+    this.stopTimer();
+    this.statusCb?.(this.pauseOffset * 1000, false);
+  }
+
+  async stop() {
+    if (this.source && this._isPlaying) {
+      try { this.source.stop(); } catch { /* ignore */ }
+    }
+    this._isPlaying = false;
+    this.pauseOffset = 0;
+    this.stopTimer();
+    this.statusCb?.(0, false);
+  }
+
+  getDurationMs() { return this._duration * 1000; }
+
+  onStatus(cb: (pos: number, playing: boolean) => void) { this.statusCb = cb; }
+
+  private startTimer() {
+    this.stopTimer();
+    this.timer = setInterval(() => {
+      if (this.ctx && this._isPlaying) {
+        const pos = (this.ctx.currentTime - this.startTime) * 1000;
+        this.statusCb?.(pos, true);
+      }
+    }, 100);
+  }
+
+  private stopTimer() {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+  }
+
+  async unload() {
+    await this.stop();
+    if (this.ctx) {
+      try { await this.ctx.close(); } catch { /* ignore */ }
+      this.ctx = null;
+    }
   }
 }
+
+/* ─── Native playback (expo-av + expo-file-system) ─────────── */
+
+class NativeAudioPlayer {
+  private sound: Audio.Sound | null = null;
+  private _duration = 0;
+  private statusCb: ((pos: number, playing: boolean) => void) | null = null;
+
+  async load(pcm: Float32Array) {
+    if (this.sound) {
+      await this.sound.unloadAsync();
+      this.sound = null;
+    }
+
+    this._duration = (pcm.length / SAMPLE_RATE) * 1000;
+    const wavBytes = encodeWAV(pcm);
+    const base64 = uint8ToBase64(wavBytes);
+
+    // Use the new expo-file-system File API
+    const { File, Paths } = await import('expo-file-system');
+    const wavFile = new File(Paths.cache, 'hymn_playback.wav');
+    if (wavFile.exists) {
+      wavFile.delete();
+    }
+    wavFile.create();
+    wavFile.write(base64, { encoding: 'base64' });
+
+    await Audio.setAudioModeAsync({
+      playsInSilentModeIOS: true,
+      staysActiveInBackground: false,
+    });
+
+    const { sound } = await Audio.Sound.createAsync(
+      { uri: wavFile.uri },
+      { shouldPlay: false },
+      (status: AVPlaybackStatus) => {
+        if (status.isLoaded && this.statusCb) {
+          this.statusCb(status.positionMillis, status.isPlaying);
+        }
+      }
+    );
+    this.sound = sound;
+  }
+
+  async play() { if (this.sound) await this.sound.playAsync(); }
+  async pause() { if (this.sound) await this.sound.pauseAsync(); }
+  async stop() {
+    if (this.sound) {
+      await this.sound.stopAsync();
+      await this.sound.setPositionAsync(0);
+    }
+  }
+  getDurationMs() { return this._duration; }
+  onStatus(cb: (pos: number, playing: boolean) => void) { this.statusCb = cb; }
+  async unload() {
+    if (this.sound) { await this.sound.unloadAsync(); this.sound = null; }
+  }
+}
+
+/* ─── Public API ───────────────────────────────────────────── */
 
 export interface HymnAudioEngine {
   prepare(
@@ -128,87 +253,25 @@ export interface HymnAudioEngine {
 }
 
 export function createHymnAudioEngine(): HymnAudioEngine {
-  let sound: Audio.Sound | null = null;
-  let durationMs = 0;
-  let statusCallback: ((positionMs: number, isPlaying: boolean) => void) | null = null;
+  const player = Platform.OS === 'web' ? new WebAudioPlayer() : new NativeAudioPlayer();
 
   return {
     async prepare(voiceParts, activeParts, tempo) {
-      if (sound) {
-        await sound.unloadAsync();
-        sound = null;
-      }
-
       const buffers: Float32Array[] = [];
-      const parts: VoicePart[] = ['soprano', 'alto', 'tenor', 'bass'];
-      for (const part of parts) {
+      for (const part of ['soprano', 'alto', 'tenor', 'bass'] as VoicePart[]) {
         if (activeParts[part]) {
           buffers.push(renderVoice(voiceParts[part].notes, tempo));
         }
       }
-
       if (buffers.length === 0) return;
-
       const mixed = mixBuffers(buffers);
-      durationMs = (mixed.length / SAMPLE_RATE) * 1000;
-
-      // Encode to WAV bytes and write using new expo-file-system API
-      const wavBytes = encodeWAV(mixed);
-      const wavFile = new File(Paths.cache, 'hymn_playback.wav');
-      
-      // Delete existing file if present
-      if (wavFile.exists) {
-        wavFile.delete();
-      }
-      wavFile.create();
-      wavFile.write(wavBytes);
-
-      // Set audio mode and load
-      await Audio.setAudioModeAsync({
-        playsInSilentModeIOS: true,
-        staysActiveInBackground: false,
-      });
-
-      const { sound: newSound } = await Audio.Sound.createAsync(
-        { uri: wavFile.uri },
-        { shouldPlay: false },
-        (status) => {
-          if (status.isLoaded && statusCallback) {
-            statusCallback(status.positionMillis, status.isPlaying);
-          }
-        }
-      );
-      sound = newSound;
+      await player.load(mixed);
     },
-
-    async play() {
-      if (sound) await sound.playAsync();
-    },
-
-    async pause() {
-      if (sound) await sound.pauseAsync();
-    },
-
-    async stop() {
-      if (sound) {
-        await sound.stopAsync();
-        await sound.setPositionAsync(0);
-      }
-    },
-
-    getDurationMs() {
-      return durationMs;
-    },
-
-    onStatusUpdate(cb) {
-      statusCallback = cb;
-    },
-
-    async unload() {
-      if (sound) {
-        await sound.unloadAsync();
-        sound = null;
-      }
-    },
+    play: () => player.play(),
+    pause: () => player.pause(),
+    stop: () => player.stop(),
+    getDurationMs: () => player.getDurationMs(),
+    onStatusUpdate: (cb) => player.onStatus(cb),
+    unload: () => player.unload(),
   };
 }

@@ -12,6 +12,7 @@ import { useLocalSearchParams, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { hymnMap } from '../../src/data/hymns';
 import { useFavourites } from '../../src/store/favourites';
+import { useCustomHymns } from '../../src/store/customHymns';
 import { createHymnAudioEngine, HymnAudioEngine } from '../../src/audio/engine';
 import { Colors, Spacing, FontSize, BorderRadius } from '../../src/constants/theme';
 import { VoicePart, ViewMode } from '../../src/types';
@@ -32,7 +33,8 @@ const VOICE_PART_COLORS: Record<VoicePart, string> = {
 export default function HymnDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const hymnNumber = parseInt(id || '0', 10);
-  const hymn = hymnMap.get(hymnNumber);
+  const { getHymn: getCustomHymn } = useCustomHymns();
+  const hymn = hymnMap.get(hymnNumber) || getCustomHymn(hymnNumber);
 
   const { isFavourite, toggleFavourite } = useFavourites();
 

@@ -11,6 +11,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { hymns } from '../../src/data/hymns';
 import { useFavourites } from '../../src/store/favourites';
+import { useCustomHymns } from '../../src/store/customHymns';
 import { Colors, Spacing, FontSize, BorderRadius } from '../../src/constants/theme';
 import { Hymn } from '../../src/types';
 
@@ -18,18 +19,21 @@ export default function HymnsScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const router = useRouter();
   const { isFavourite, toggleFavourite } = useFavourites();
+  const { customHymns } = useCustomHymns();
+
+  const allHymns = useMemo(() => [...hymns, ...customHymns], [customHymns]);
 
   const filtered = useMemo(() => {
-    if (!searchQuery.trim()) return hymns;
+    if (!searchQuery.trim()) return allHymns;
     const q = searchQuery.toLowerCase().trim();
-    return hymns.filter(
+    return allHymns.filter(
       (h) =>
         h.title.toLowerCase().includes(q) ||
         h.number.toString().includes(q) ||
         h.author?.toLowerCase().includes(q) ||
         h.verses.some((v) => v.lines.some((l) => l.toLowerCase().includes(q)))
     );
-  }, [searchQuery]);
+  }, [searchQuery, allHymns]);
 
   const renderItem = ({ item }: { item: Hymn }) => (
     <TouchableOpacity
