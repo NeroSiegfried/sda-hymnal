@@ -17,7 +17,7 @@ const OCR_KEY_PREFIX = '@sda_hymnal_ocr_key_';
 // Legacy single-key storage (migrated on first read)
 const OCR_LEGACY_KEY = '@sda_hymnal_ocr_api_key';
 
-export type OcrProvider = 'openai' | 'google' | 'groq';
+export type OcrProvider = 'openai' | 'google' | 'groq' | 'nova';
 
 export interface OcrResult {
   title: string;
@@ -99,6 +99,12 @@ export async function getOcrProvider(): Promise<OcrProvider> {
 
 /** Check if the currently selected provider has an API key configured */
 export async function isOcrConfigured(): Promise<boolean> {
+  const provider = await getOcrProvider();
+  if (provider === 'nova') {
+    // Nova uses .env credentials, not a stored API key
+    const { isNovaConfigured } = await import('./nova');
+    return isNovaConfigured();
+  }
   const key = await getOcrApiKey();
   return !!key && key.length > 0;
 }
@@ -114,6 +120,7 @@ export async function getAllOcrApiKeys(): Promise<Record<OcrProvider, string>> {
     openai: openai || '',
     google: google || '',
     groq: groq || '',
+    nova: '(uses AWS Settings credentials)',
   };
 }
 
@@ -123,6 +130,7 @@ export async function setAllOcrApiKeys(keys: Record<OcrProvider, string>): Promi
     keys.openai ? setOcrApiKeyForProvider('openai', keys.openai) : clearOcrApiKeyForProvider('openai'),
     keys.google ? setOcrApiKeyForProvider('google', keys.google) : clearOcrApiKeyForProvider('google'),
     keys.groq ? setOcrApiKeyForProvider('groq', keys.groq) : clearOcrApiKeyForProvider('groq'),
+    // Nova uses .env, not stored keys — no-op
   ]);
 }
 
@@ -672,6 +680,12 @@ function staffNotesToString(notes: StaffNote[]): string {
 
 export async function recognizeSheetMusic(imageUri: string): Promise<OcrResult> {
   const provider = await getOcrProvider();
+
+  if (provider === 'nova') {
+    const b64 = await imageToBase64(imageUri);
+    return recognizeWithNova(b64);
+  }
+
   const apiKey = await getOcrApiKeyForProvider(provider);
   if (!apiKey) throw new Error('NO_API_KEY');
 
@@ -686,4 +700,29 @@ export async function recognizeSheetMusic(imageUri: string): Promise<OcrResult> 
     default:
       return recognizeWithOpenAI(b64, apiKey);
   }
+}
+
+/* ══════════════════════════════════════════════════════════════
+   AMAZON NOVA PROVIDER
+   ══════════════════════════════════════════════════════════════ */
+
+async function recognizeWithNova(imageBase64: string): Promise<OcrResult> {
+  const { novaMultimodal } = await import('./nova');
+
+  // Strip data: prefix to get raw base64
+  let raw = imageBase64;
+  const m = raw.match(/^data:image\/\w+;base64,(.+)$/);
+  if (m) raw = m[1];
+
+  const response = await novaMultimodal({
+    model: 'nova-2-lite',
+    system: SYSTEM_PROMPT,
+    prompt: 'Please transcribe this sheet music into structured note data.',
+    imageBase64: raw,
+    imageFormat: 'jpeg',
+    maxTokens: 4096,
+    temperature: 0.1,
+  });
+
+  return processLlmResponse(response.text);
 }

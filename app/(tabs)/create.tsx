@@ -5,12 +5,14 @@ import { Colors, Spacing, FontSize, BorderRadius } from '../../src/constants/the
 import { useCustomHymns } from '../../src/store/customHymns';
 import { useAuth } from '../../src/store/auth';
 import { useSuggestions } from '../../src/store/suggestions';
+import { useAws } from '../../src/store/aws';
 
 export default function CreateTab() {
   const router = useRouter();
   const { customHymns, deleteHymn } = useCustomHymns();
   const { user } = useAuth();
   const { submitSuggestion } = useSuggestions();
+  const { isConfigured: awsConfigured } = useAws();
 
   const handleDelete = (number: number, title: string) => {
     Alert.alert('Delete Hymn', `Are you sure you want to delete "${title}"?`, [
@@ -74,6 +76,39 @@ export default function CreateTab() {
           <Text style={styles.actionTitle}>Scan Image</Text>
           <Text style={styles.actionDesc}>Transcribe from a photo of sheet music</Text>
         </TouchableOpacity>
+      </View>
+
+      {/* Nova AI Section */}
+      <View style={styles.novaSection}>
+        <View style={styles.novaBadge}>
+          <Ionicons name="sparkles" size={14} color={Colors.accent} />
+          <Text style={styles.novaBadgeText}>Powered by Amazon Nova</Text>
+        </View>
+        <View style={styles.actionsRow}>
+          <TouchableOpacity
+            style={[styles.actionCard, styles.novaCard]}
+            onPress={() => router.push('/hymn/harmonize')}
+          >
+            <Ionicons name="sparkles" size={32} color={Colors.accent} />
+            <Text style={styles.actionTitle}>Nova Harmonizer</Text>
+            <Text style={styles.actionDesc}>AI generates 4-part SATB harmony from a melody</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.actionCard, awsConfigured ? styles.settingsCardOk : styles.settingsCardWarn]}
+            onPress={() => router.push('/hymn/aws-settings')}
+          >
+            <Ionicons
+              name={awsConfigured ? 'shield-checkmark' : 'key-outline'}
+              size={32}
+              color={awsConfigured ? Colors.success : Colors.warning}
+            />
+            <Text style={styles.actionTitle}>AWS Settings</Text>
+            <Text style={styles.actionDesc}>
+              {awsConfigured ? 'Credentials configured ✓' : 'Set up AWS credentials'}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {customHymns.length > 0 && (
@@ -181,6 +216,34 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
     textAlign: 'center',
   },
+
+  /* Nova AI section */
+  novaSection: {
+    marginBottom: Spacing.lg,
+  },
+  novaBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: Spacing.sm,
+  },
+  novaBadgeText: {
+    fontSize: FontSize.sm,
+    fontWeight: '600',
+    color: Colors.accent,
+  },
+  novaCard: {
+    borderColor: Colors.accent + '30',
+    backgroundColor: Colors.accent + '06',
+  },
+  settingsCardOk: {
+    borderColor: Colors.success + '30',
+  },
+  settingsCardWarn: {
+    borderColor: Colors.warning + '40',
+    backgroundColor: Colors.warning + '06',
+  },
+
   listSection: {
     marginTop: Spacing.sm,
   },

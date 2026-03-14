@@ -3,12 +3,14 @@ import { FavouritesProvider } from '../src/store/favourites';
 import { CustomHymnsProvider } from '../src/store/customHymns';
 import { AuthProvider } from '../src/store/auth';
 import { SuggestionsProvider } from '../src/store/suggestions';
+import { AwsProvider } from '../src/store/aws';
 import { StatusBar } from 'expo-status-bar';
 import { Colors } from '../src/constants/theme';
 
 export default function RootLayout() {
   return (
     <AuthProvider>
+      <AwsProvider>
       <FavouritesProvider>
         <CustomHymnsProvider>
           <SuggestionsProvider>
@@ -51,6 +53,21 @@ export default function RootLayout() {
                 }}
               />
               <Stack.Screen
+                name="hymn/harmonize"
+                options={{
+                  title: 'Nova Harmonizer',
+                  headerBackTitle: 'Back',
+                }}
+              />
+              <Stack.Screen
+                name="hymn/aws-settings"
+                options={{
+                  title: 'AWS Settings',
+                  headerBackTitle: 'Back',
+                  presentation: 'modal',
+                }}
+              />
+              <Stack.Screen
                 name="auth"
                 options={{
                   title: 'Account',
@@ -61,6 +78,7 @@ export default function RootLayout() {
           </SuggestionsProvider>
         </CustomHymnsProvider>
       </FavouritesProvider>
+      </AwsProvider>
     </AuthProvider>
   );
 }
