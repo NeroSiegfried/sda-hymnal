@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useCallback } from 'react';
-import { View, Text, StyleSheet, Dimensions, PanResponder } from 'react-native';
+import React, { useMemo, useCallback } from 'react';
+import { View, Text, StyleSheet, Dimensions, Platform } from 'react-native';
 import Svg, {
   Line,
   Rect,
@@ -266,15 +266,21 @@ function CurveLine({ x1, y1, x2, y2, above, color }: {
   );
 }
 
-/* ── Treble clef (Unicode printed, 50% larger, bottom anchored at staff bottom) ── */
+/* ── Treble clef (Unicode 𝄞, platform-scaled) ── */
 function TrebleClef({ x, staffTop }: { x: number; staffTop: number }) {
-  // Unicode 𝄞 at fontSize = LINE_SP * 8.7, anchored so bottom aligns with staff bottom
-  const fontSize = LINE_SP * 8.7;
+  // Unicode 𝄞 rendered via SvgText. Font metrics vary per platform,
+  // so we use Platform-specific fontSize to keep it consistent.
+  const fontSize = Platform.select({
+    android: LINE_SP * 5.8,  // Android renders musical Unicode larger
+    default: LINE_SP * 8.7,  // Web / iOS
+  });
   const staffBottom = staffTop + STAFF_H;
+  // On Android the glyph sits higher, nudge Y down
+  const yAdjust = Platform.select({ android: LINE_SP * 1.2, default: 0 });
   return (
     <SvgText
       x={x}
-      y={staffBottom}
+      y={staffBottom + yAdjust}
       fontSize={fontSize}
       fill={STAFF_COLOR}
       textAnchor="middle"
@@ -285,15 +291,17 @@ function TrebleClef({ x, staffTop }: { x: number; staffTop: number }) {
   );
 }
 
-/* ── Bass clef (Unicode printed, 50% larger, top anchored at staff top) ── */
+/* ── Bass clef (Unicode 𝄢, platform-scaled) ── */
 function BassClef({ x, staffTop }: { x: number; staffTop: number }) {
-  // Unicode 𝄢 at fontSize = LINE_SP * 5.1, anchored so top aligns with staff top
-  const fontSize = LINE_SP * 5.1;
-  // alignmentBaseline="hanging" places the top of the glyph at y
+  const fontSize = Platform.select({
+    android: LINE_SP * 3.4,
+    default: LINE_SP * 5.1,
+  });
+  const yAdjust = Platform.select({ android: LINE_SP * 0.5, default: 0 });
   return (
     <SvgText
       x={x}
-      y={staffTop}
+      y={staffTop + yAdjust}
       fontSize={fontSize}
       fill={STAFF_COLOR}
       textAnchor="middle"
@@ -871,7 +879,7 @@ export default function SheetMusicView({ hymn, activeParts, currentBeat, onSeek 
         return (
           <View key={si} style={styles.systemContainer}
             onStartShouldSetResponder={() => !!onSeek}
-            onMoveShouldSetResponder={() => !!onSeek}
+            onMoveShouldSetResponder={() => false}
             onResponderGrant={(e) => handleSeek(si, e.nativeEvent.locationX)}
             onResponderMove={(e) => handleSeek(si, e.nativeEvent.locationX)}
           >
@@ -961,15 +969,16 @@ export default function SheetMusicView({ hymn, activeParts, currentBeat, onSeek 
                     }
                   }
                   // Find the currently active note(s) and draw highlight
-                  if (currentBeat > 0) {
+                  if (currentBeat >= 0) {
+                    const TOL = 15; // ms tolerance to prevent gaps between notes
                     const activeNotes = measureNoteXs.filter(
-                      n => currentBeat >= n.startMs && currentBeat < n.endMs
+                      n => currentBeat >= n.startMs - TOL && currentBeat < n.endMs + TOL
                     );
                     if (activeNotes.length > 0) {
                       // Use the leftmost X of all active notes
                       const hlX = Math.min(...activeNotes.map(n => n.x));
                       allEls.push(
-                        <Rect key={`hl-${mi}-${Math.round(currentBeat)}`}
+                        <Rect key={`hl-${si}-${mi}`}
                           x={hlX - NOTE_RX - 4} y={TREBLE_TOP - 4}
                           width={NOTE_RX * 2 + 8} height={bassTop + STAFF_H - TREBLE_TOP + 8}
                           fill={Colors.highlight} rx={3} />

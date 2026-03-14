@@ -52,6 +52,12 @@ export interface Note {
   beamGroup?: number;
   /** Whether this note starts a new measure/bar */
   barBefore?: boolean;
+  /** Triplet group ID: 3 notes sharing the same tripletGroup divide 2 beats */
+  tripletGroup?: number;
+  /** Tie target: index offset of the note this ties to (1 = next, 2 = two ahead, etc.) */
+  tieSpan?: number;
+  /** Pedal marking: 'start' = Ped. mark, 'end' = asterisk release */
+  pedal?: 'start' | 'end';
 }
 
 /** Voice part audio data for a hymn */
@@ -124,3 +130,48 @@ export interface PlaybackState {
   /** Total beats in the hymn */
   totalBeats: number;
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   COMMUNITY & AUTH TYPES
+   ═══════════════════════════════════════════════════════════════ */
+
+/** User roles */
+export type UserRole = 'regular' | 'power';
+
+/** A registered user */
+export interface AppUser {
+  id: string;
+  displayName: string;
+  email: string;
+  role: UserRole;
+  createdAt: number;
+}
+
+/** Status of a suggested hymn */
+export type SuggestionStatus = 'pending' | 'approved' | 'rejected';
+
+/** A hymn suggestion submitted by a user */
+export interface HymnSuggestion {
+  id: string;
+  /** The hymn data (without a final assigned number) */
+  hymn: Omit<Hymn, 'number'> & { number?: number };
+  /** Who submitted it */
+  submittedBy: string;
+  submittedByName: string;
+  submittedAt: number;
+  /** Current status */
+  status: SuggestionStatus;
+  /** Upvotes (user IDs) */
+  upvotes: string[];
+  /** Downvotes (user IDs) */
+  downvotes: string[];
+  /** Score = upvotes - downvotes */
+  score: number;
+  /** Optional review note from power user */
+  reviewNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: number;
+}
+
+/** Editor tab mode */
+export type EditorTab = 'source' | 'score';

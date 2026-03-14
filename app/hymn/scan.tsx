@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -19,19 +19,25 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { Colors, Spacing, FontSize, BorderRadius } from '../../src/constants/theme';
 import { useCustomHymns } from '../../src/store/customHymns';
-import { Note, Hymn, VoicePart } from '../../src/types';
+import { Note, Hymn, VoicePart, EditorTab } from '../../src/types';
 import {
   recognizeSheetMusic,
   isOcrConfigured,
-  setOcrApiKey,
-  getOcrApiKey,
+  setOcrApiKeyForProvider,
+  getOcrApiKeyForProvider,
   getOcrProvider,
   setOcrProvider,
-  clearOcrApiKey,
+  clearOcrApiKeyForProvider,
+  getAllOcrApiKeys,
+  setAllOcrApiKeys,
   OcrProvider,
   OcrResult,
 } from '../../src/services/ocr';
 import { createHymnAudioEngine, HymnAudioEngine } from '../../src/audio/engine';
+import { FourVoiceEditor } from '../../src/components/StaffEditor';
+import SheetMusicView from '../../src/components/SheetMusicView';
+import VoicePartSelector from '../../src/components/VoicePartSelector';
+import PlaybackControls from '../../src/components/PlaybackControls';
 
 /* ═══════════════════════════════════════════════════════════════
    CONSTANTS
@@ -281,25 +287,32 @@ function ApiKeyModal({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [apiKey, setApiKeyLocal] = useState('');
+  const [keys, setKeys] = useState<Record<'openai' | 'google' | 'groq', string>>({
+    openai: '', google: '', groq: '',
+  });
   const [provider, setProviderLocal] = useState<OcrProvider>('groq');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (visible) {
-      getOcrApiKey().then((k: string | null) => setApiKeyLocal(k || ''));
+      getAllOcrApiKeys().then(setKeys);
       getOcrProvider().then((p: OcrProvider) => setProviderLocal(p));
     }
   }, [visible]);
 
   const handleSave = async () => {
-    if (!apiKey.trim()) {
-      Alert.alert('Required', 'Please enter an API key.');
+    const activeKey = keys[provider];
+    if (!activeKey.trim()) {
+      Alert.alert('Required', `Please enter an API key for ${provider === 'groq' ? 'Groq' : provider === 'openai' ? 'OpenAI' : 'Google'}.`);
       return;
     }
     setSaving(true);
     try {
-      await setOcrApiKey(apiKey.trim());
+      await setAllOcrApiKeys({
+        openai: keys.openai.trim(),
+        google: keys.google.trim(),
+        groq: keys.groq.trim(),
+      });
       await setOcrProvider(provider);
       onSaved();
       onClose();
@@ -310,11 +323,21 @@ function ApiKeyModal({
     }
   };
 
-  const handleClear = async () => {
-    await clearOcrApiKey();
-    setApiKeyLocal('');
-    onSaved();
-    onClose();
+  const handleClearProvider = async (p: OcrProvider) => {
+    await clearOcrApiKeyForProvider(p);
+    setKeys(prev => ({ ...prev, [p]: '' }));
+  };
+
+  const providerLabels: Record<OcrProvider, string> = {
+    groq: 'Groq (Free)',
+    openai: 'OpenAI',
+    google: 'Google',
+  };
+
+  const providerHints: Record<OcrProvider, { placeholder: string; url: string }> = {
+    groq: { placeholder: 'gsk_...', url: 'console.groq.com/keys' },
+    openai: { placeholder: 'sk-...', url: 'platform.openai.com/api-keys' },
+    google: { placeholder: 'AIza...', url: 'aistudio.google.com/apikey' },
   };
 
   return (
@@ -329,64 +352,58 @@ function ApiKeyModal({
           </View>
 
           <Text style={sty.modalDesc}>
-            To automatically transcribe sheet music from photos, provide an API key
-            for one of the supported AI services. Your key is stored locally on your device.
+            Configure API keys for each AI provider. Your keys are stored locally on your device.
+            Select which provider to use for scanning below.
           </Text>
 
-          <Text style={sty.label}>AI Provider</Text>
+          <Text style={sty.label}>Active Provider</Text>
           <View style={sty.providerRow}>
-            <TouchableOpacity
-              style={[sty.providerBtn, provider === 'groq' && sty.providerBtnActive]}
-              onPress={() => setProviderLocal('groq')}
-            >
-              <Text style={[sty.providerText, provider === 'groq' && sty.providerTextActive]}>
-                Groq (Free)
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[sty.providerBtn, provider === 'openai' && sty.providerBtnActive]}
-              onPress={() => setProviderLocal('openai')}
-            >
-              <Text style={[sty.providerText, provider === 'openai' && sty.providerTextActive]}>
-                OpenAI
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[sty.providerBtn, provider === 'google' && sty.providerBtnActive]}
-              onPress={() => setProviderLocal('google')}
-            >
-              <Text style={[sty.providerText, provider === 'google' && sty.providerTextActive]}>
-                Google
-              </Text>
-            </TouchableOpacity>
+            {(['groq', 'openai', 'google'] as OcrProvider[]).map(p => (
+              <TouchableOpacity
+                key={p}
+                style={[sty.providerBtn, provider === p && sty.providerBtnActive]}
+                onPress={() => setProviderLocal(p)}
+              >
+                <Text style={[sty.providerText, provider === p && sty.providerTextActive]}>
+                  {providerLabels[p]}
+                </Text>
+                {keys[p].length > 0 && (
+                  <Ionicons name="checkmark-circle" size={12} color={provider === p ? Colors.textLight : Colors.success} style={{ marginLeft: 4 }} />
+                )}
+              </TouchableOpacity>
+            ))}
           </View>
 
-          <Text style={sty.label}>API Key</Text>
-          <TextInput
-            style={sty.input}
-            placeholder={provider === 'groq' ? 'gsk_...' : provider === 'openai' ? 'sk-...' : 'AIza...'}
-            placeholderTextColor={Colors.textMuted}
-            value={apiKey}
-            onChangeText={setApiKeyLocal}
-            autoCapitalize="none"
-            autoCorrect={false}
-            secureTextEntry
-          />
-
-          <Text style={sty.modalHint}>
-            {provider === 'groq'
-              ? 'Get your free key at console.groq.com/keys'
-              : provider === 'openai'
-              ? 'Get your key at platform.openai.com/api-keys'
-              : 'Get your key at aistudio.google.com/apikey'}
-          </Text>
+          {/* Per-provider key inputs */}
+          {(['groq', 'openai', 'google'] as OcrProvider[]).map(p => (
+            <View key={p} style={{ marginBottom: Spacing.sm }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={[sty.label, { marginBottom: 2 }]}>
+                  {providerLabels[p]} Key {provider === p ? '(active)' : ''}
+                </Text>
+                {keys[p].length > 0 && (
+                  <TouchableOpacity onPress={() => handleClearProvider(p)}>
+                    <Ionicons name="close-circle-outline" size={16} color={Colors.error} />
+                  </TouchableOpacity>
+                )}
+              </View>
+              <TextInput
+                style={[sty.input, provider === p && { borderColor: Colors.primary }]}
+                placeholder={providerHints[p].placeholder}
+                placeholderTextColor={Colors.textMuted}
+                value={keys[p]}
+                onChangeText={(v) => setKeys(prev => ({ ...prev, [p]: v }))}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+              />
+              <Text style={[sty.modalHint, { marginTop: 2 }]}>
+                Get your key at {providerHints[p].url}
+              </Text>
+            </View>
+          ))}
 
           <View style={sty.modalActions}>
-            {apiKey.length > 0 && (
-              <TouchableOpacity style={sty.clearBtn} onPress={handleClear}>
-                <Text style={sty.clearBtnText}>Clear Key</Text>
-              </TouchableOpacity>
-            )}
             <TouchableOpacity
               style={[sty.saveKeyBtn, saving && { opacity: 0.5 }]}
               onPress={handleSave}
@@ -395,7 +412,7 @@ function ApiKeyModal({
               {saving ? (
                 <ActivityIndicator color={Colors.textLight} size="small" />
               ) : (
-                <Text style={sty.saveKeyBtnText}>Save</Text>
+                <Text style={sty.saveKeyBtnText}>Save All</Text>
               )}
             </TouchableOpacity>
           </View>
@@ -433,9 +450,104 @@ export default function ScanScreen() {
   const [tenorText, setTenorText] = useState('');
   const [bassText, setBassText] = useState('');
   const [lyricsText, setLyricsText] = useState('');
+  const [editorMode, setEditorMode] = useState<'staff' | 'text'>('staff');
+
+  // Note arrays for the visual staff editor
+  const [sopranoNotes, setSopranoNotes] = useState<Note[]>([]);
+  const [altoNotes, setAltoNotes] = useState<Note[]>([]);
+  const [tenorNotes, setTenorNotes] = useState<Note[]>([]);
+  const [bassNotes, setBassNotes] = useState<Note[]>([]);
+
+  // Editor tabs: source image vs score
+  const [activeTab, setActiveTab] = useState<EditorTab>('score');
+
+  // Multi-voice playback
+  const [activeParts, setActiveParts] = useState<Record<VoicePart, boolean>>({
+    soprano: true, alto: true, tenor: true, bass: true,
+  });
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [positionMs, setPositionMs] = useState(0);
+  const [durationMs, setDurationMs] = useState(0);
+  const playbackEngineRef = useRef<HymnAudioEngine | null>(null);
 
   useEffect(() => {
     isOcrConfigured().then(setOcrConfigured);
+  }, []);
+
+  // Playback engine lifecycle
+  useEffect(() => {
+    const engine = createHymnAudioEngine();
+    playbackEngineRef.current = engine;
+    engine.onStatusUpdate((pos, playing) => {
+      setPositionMs(pos);
+      setIsPlaying(playing);
+    });
+    return () => { engine.unload(); };
+  }, []);
+
+  // Build preview hymn for SheetMusicView + playback
+  const previewHymn = useMemo((): Hymn | null => {
+    const sNotes = editorMode === 'staff' ? sopranoNotes : parseNoteLine(sopranoText);
+    if (sNotes.length === 0) return null;
+    return {
+      number: 0,
+      title: title || 'Untitled',
+      timeSignature,
+      keySignature,
+      tempo: parseInt(tempo, 10) || 100,
+      sectionIds: [],
+      verses: lyricsText.split('\n\n').filter(v => v.trim()).map((v, i) => ({
+        number: i + 1,
+        lines: v.split('\n').filter(l => l.trim()),
+      })),
+      voiceParts: {
+        soprano: { notes: sNotes },
+        alto: { notes: editorMode === 'staff' ? altoNotes : parseNoteLine(altoText) },
+        tenor: { notes: editorMode === 'staff' ? tenorNotes : parseNoteLine(tenorText) },
+        bass: { notes: editorMode === 'staff' ? bassNotes : parseNoteLine(bassText) },
+      },
+    };
+  }, [title, timeSignature, keySignature, tempo, lyricsText,
+    sopranoNotes, altoNotes, tenorNotes, bassNotes,
+    sopranoText, altoText, tenorText, bassText, editorMode]);
+
+  // Prepare audio when parts/notes change
+  const prepareAudio = useCallback(async () => {
+    if (!playbackEngineRef.current || !previewHymn) return;
+    const hasActive = Object.values(activeParts).some(v => v);
+    if (!hasActive) return;
+    setIsLoading(true);
+    try {
+      await playbackEngineRef.current.prepare(previewHymn.voiceParts, activeParts, previewHymn.tempo);
+      setDurationMs(playbackEngineRef.current.getDurationMs());
+    } catch (e) {
+      console.warn('Failed to prepare audio:', e);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [previewHymn, activeParts]);
+
+  useEffect(() => { prepareAudio(); }, [prepareAudio]);
+
+  const togglePart = (part: VoicePart) => {
+    setActiveParts(prev => ({ ...prev, [part]: !prev[part] }));
+    if (isPlaying) { playbackEngineRef.current?.stop(); setIsPlaying(false); }
+  };
+  const handlePlayPause = async () => {
+    if (!playbackEngineRef.current) return;
+    if (isPlaying) await playbackEngineRef.current.pause();
+    else await playbackEngineRef.current.play();
+  };
+  const handleStop = async () => {
+    if (!playbackEngineRef.current) return;
+    await playbackEngineRef.current.stop();
+    setIsPlaying(false); setPositionMs(0);
+  };
+  const handleSeek = useCallback(async (ms: number) => {
+    if (!playbackEngineRef.current) return;
+    setPositionMs(ms);
+    await playbackEngineRef.current.seek(ms);
   }, []);
 
   const pickImage = async (source: 'camera' | 'gallery') => {
@@ -511,6 +623,12 @@ export default function ScanScreen() {
     setLyricsText(result.lyrics);
     setOcrConfidence(result.confidence);
 
+    // Sync parsed notes to the visual staff editor
+    setSopranoNotes(parseNoteLine(result.soprano));
+    setAltoNotes(parseNoteLine(result.alto));
+    setTenorNotes(parseNoteLine(result.tenor));
+    setBassNotes(parseNoteLine(result.bass));
+
     // Generate user-visible warnings
     if (result.confidence < 0.3) {
       warnings.push('Very low confidence — the AI struggled with this image. Please verify all fields carefully.');
@@ -538,17 +656,19 @@ export default function ScanScreen() {
       Alert.alert('Missing Title', 'Please enter a hymn title.');
       return;
     }
-    const sopranoNotes = parseNoteLine(sopranoText);
-    if (sopranoNotes.length === 0) {
+
+    // Use visual editor notes or text-parsed notes depending on mode
+    const finalSoprano = editorMode === 'staff' ? sopranoNotes : parseNoteLine(sopranoText);
+    if (finalSoprano.length === 0) {
       Alert.alert('Missing Notes', 'At least the soprano part is required.');
       return;
     }
 
     setIsProcessing(true);
     try {
-      const altoNotes = parseNoteLine(altoText);
-      const tenorNotes = parseNoteLine(tenorText);
-      const bassNotes = parseNoteLine(bassText);
+      const finalAlto = editorMode === 'staff' ? altoNotes : parseNoteLine(altoText);
+      const finalTenor = editorMode === 'staff' ? tenorNotes : parseNoteLine(tenorText);
+      const finalBass = editorMode === 'staff' ? bassNotes : parseNoteLine(bassText);
 
       const fillWithRests = (notes: Note[], ref: Note[]): Note[] => {
         if (notes.length > 0) return notes;
@@ -556,7 +676,7 @@ export default function ScanScreen() {
       };
 
       const validVerses = lyricsText.split('\n\n').filter((v) => v.trim().length > 0);
-      const { notesWithLyrics, verses } = alignSyllablesToNotes(sopranoNotes, validVerses);
+      const { notesWithLyrics, verses } = alignSyllablesToNotes(finalSoprano, validVerses);
 
       const hymnData: Omit<Hymn, 'number'> = {
         title: title.trim(),
@@ -567,9 +687,9 @@ export default function ScanScreen() {
         verses,
         voiceParts: {
           soprano: { notes: notesWithLyrics },
-          alto: { notes: fillWithRests(altoNotes, sopranoNotes) },
-          tenor: { notes: fillWithRests(tenorNotes, sopranoNotes) },
-          bass: { notes: fillWithRests(bassNotes, sopranoNotes) },
+          alto: { notes: fillWithRests(finalAlto, finalSoprano) },
+          tenor: { notes: fillWithRests(finalTenor, finalSoprano) },
+          bass: { notes: fillWithRests(finalBass, finalSoprano) },
         },
         sheetMusicImage: imageUri ?? undefined,
       };
@@ -670,212 +790,290 @@ export default function ScanScreen() {
 
         {/* ── Step 3: Transcription (manual edit / review) ── */}
         {step === 'transcribe' && (
-          <ScrollView style={sty.flex} contentContainerStyle={sty.transcribePad}>
-            {/* Image preview */}
+          <View style={sty.flex}>
+            {/* Editor tabs: Source Image | Score Editor */}
             {imageUri && (
-              <View style={sty.imageContainer}>
-                <Image
-                  source={{ uri: imageUri }}
-                  style={[sty.previewImage, { aspectRatio: 1 / imageAspect }]}
-                  resizeMode="contain"
-                />
-                <View style={sty.imageActions}>
-                  <TouchableOpacity
-                    style={sty.changeImageBtn}
-                    onPress={() => { setStep('pick'); setImageUri(null); }}
-                  >
-                    <Ionicons name="refresh" size={16} color={Colors.primary} />
-                    <Text style={sty.changeImageText}>Change</Text>
-                  </TouchableOpacity>
-                  {ocrConfigured && (
+              <View style={sty.editorTabBar}>
+                <TouchableOpacity
+                  style={[sty.editorTabBtn, activeTab === 'source' && sty.editorTabBtnActive]}
+                  onPress={() => setActiveTab('source')}
+                >
+                  <Ionicons name="image-outline" size={16} color={activeTab === 'source' ? Colors.textLight : Colors.primary} />
+                  <Text style={[sty.editorTabText, activeTab === 'source' && sty.editorTabTextActive]}>Source Image</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[sty.editorTabBtn, activeTab === 'score' && sty.editorTabBtnActive]}
+                  onPress={() => setActiveTab('score')}
+                >
+                  <Ionicons name="musical-notes-outline" size={16} color={activeTab === 'score' ? Colors.textLight : Colors.primary} />
+                  <Text style={[sty.editorTabText, activeTab === 'score' && sty.editorTabTextActive]}>Score Editor</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {/* Source Image tab */}
+            {activeTab === 'source' && imageUri && (
+              <ScrollView style={sty.flex} contentContainerStyle={sty.transcribePad}>
+                <View style={sty.imageContainer}>
+                  <Image
+                    source={{ uri: imageUri }}
+                    style={[sty.previewImage, { aspectRatio: 1 / imageAspect }]}
+                    resizeMode="contain"
+                  />
+                  <View style={sty.imageActions}>
                     <TouchableOpacity
                       style={sty.changeImageBtn}
-                      onPress={() => runOcr(imageUri)}
+                      onPress={() => { setStep('pick'); setImageUri(null); }}
                     >
-                      <Ionicons name="sparkles" size={16} color={Colors.accent} />
-                      <Text style={[sty.changeImageText, { color: Colors.accent }]}>Re-scan</Text>
+                      <Ionicons name="refresh" size={16} color={Colors.primary} />
+                      <Text style={sty.changeImageText}>Change</Text>
                     </TouchableOpacity>
-                  )}
+                    {ocrConfigured && (
+                      <TouchableOpacity
+                        style={sty.changeImageBtn}
+                        onPress={() => runOcr(imageUri)}
+                      >
+                        <Ionicons name="sparkles" size={16} color={Colors.accent} />
+                        <Text style={[sty.changeImageText, { color: Colors.accent }]}>Re-scan</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
-              </View>
+              </ScrollView>
             )}
 
-            {/* OCR confidence indicator */}
-            {ocrConfidence !== null && (
-              <View style={[sty.confidenceBox, {
-                borderColor: ocrConfidence >= 0.7 ? Colors.success : ocrConfidence >= 0.4 ? Colors.accent : Colors.error,
-              }]}>
-                <Ionicons
-                  name={ocrConfidence >= 0.7 ? 'checkmark-circle' : ocrConfidence >= 0.4 ? 'alert-circle' : 'warning'}
-                  size={18}
-                  color={ocrConfidence >= 0.7 ? Colors.success : ocrConfidence >= 0.4 ? Colors.accent : Colors.error}
-                />
-                <Text style={sty.confidenceText}>
-                  AI confidence: {Math.round(ocrConfidence * 100)}% — Review and correct below.
+            {/* Score Editor tab (or only tab if no image) */}
+            {(activeTab === 'score' || !imageUri) && (
+              <ScrollView style={sty.flex} contentContainerStyle={sty.transcribePad}>
+                {/* OCR confidence indicator */}
+                {ocrConfidence !== null && (
+                  <View style={[sty.confidenceBox, {
+                    borderColor: ocrConfidence >= 0.7 ? Colors.success : ocrConfidence >= 0.4 ? Colors.accent : Colors.error,
+                  }]}>
+                    <Ionicons
+                      name={ocrConfidence >= 0.7 ? 'checkmark-circle' : ocrConfidence >= 0.4 ? 'alert-circle' : 'warning'}
+                      size={18}
+                      color={ocrConfidence >= 0.7 ? Colors.success : ocrConfidence >= 0.4 ? Colors.accent : Colors.error}
+                    />
+                    <Text style={sty.confidenceText}>
+                      AI confidence: {Math.round(ocrConfidence * 100)}% — Review and correct below.
+                    </Text>
+                  </View>
+                )}
+
+                {/* OCR warnings */}
+                {ocrWarnings.length > 0 && (
+                  <View style={sty.warningsBox}>
+                    {ocrWarnings.map((w, i) => (
+                      <View key={i} style={sty.warningRow}>
+                        <Ionicons name="information-circle" size={14} color={Colors.accent} />
+                        <Text style={sty.warningText}>{w}</Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+
+                <Text style={sty.sectionTitle}>
+                  {ocrConfidence !== null ? 'Review Transcription' : 'Transcribe from Image'}
                 </Text>
-              </View>
+
+                {/* Basic info */}
+                <View style={sty.fieldGroup}>
+                  <Text style={sty.label}>Title</Text>
+                  <TextInput
+                    style={sty.input}
+                    placeholder="Hymn title"
+                    placeholderTextColor={Colors.textMuted}
+                    value={title}
+                    onChangeText={setTitle}
+                  />
+                </View>
+
+                <View style={sty.row}>
+                  <View style={[sty.fieldGroup, sty.flex]}>
+                    <Text style={sty.label}>Key</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                      <View style={sty.chipRow}>
+                        {KEY_OPTIONS.map((k) => (
+                          <TouchableOpacity
+                            key={k}
+                            style={[sty.chip, keySignature === k && sty.chipActive]}
+                            onPress={() => setKeySignature(k)}
+                          >
+                            <Text style={[sty.chipText, keySignature === k && sty.chipTextActive]}>{k}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </ScrollView>
+                  </View>
+                </View>
+
+                <View style={sty.row}>
+                  <View style={[sty.fieldGroup, sty.flex]}>
+                    <Text style={sty.label}>Time Signature</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                      <View style={sty.chipRow}>
+                        {TIME_SIG_OPTIONS.map((t) => (
+                          <TouchableOpacity
+                            key={t}
+                            style={[sty.chip, timeSignature === t && sty.chipActive]}
+                            onPress={() => setTimeSignature(t)}
+                          >
+                            <Text style={[sty.chipText, timeSignature === t && sty.chipTextActive]}>{t}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </ScrollView>
+                  </View>
+                </View>
+
+                <View style={sty.fieldGroup}>
+                  <Text style={sty.label}>Tempo (BPM)</Text>
+                  <TextInput
+                    style={[sty.input, { width: 100 }]}
+                    placeholder="100"
+                    placeholderTextColor={Colors.textMuted}
+                    value={tempo}
+                    onChangeText={setTempo}
+                    keyboardType="numeric"
+                  />
+                </View>
+
+                <View style={sty.divider} />
+
+                {/* Editor mode toggle */}
+                <View style={sty.editorToggle}>
+                  <TouchableOpacity
+                    style={[sty.editorToggleBtn, editorMode === 'staff' && sty.editorToggleBtnActive]}
+                    onPress={() => {
+                      // Sync text → notes when switching to staff mode
+                      if (editorMode === 'text') {
+                        setSopranoNotes(parseNoteLine(sopranoText));
+                        setAltoNotes(parseNoteLine(altoText));
+                        setTenorNotes(parseNoteLine(tenorText));
+                        setBassNotes(parseNoteLine(bassText));
+                      }
+                      setEditorMode('staff');
+                    }}
+                  >
+                    <Ionicons name="create-outline" size={16} color={editorMode === 'staff' ? Colors.textLight : Colors.primary} />
+                    <Text style={[sty.editorToggleText, editorMode === 'staff' && sty.editorToggleTextActive]}>Staff Editor</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[sty.editorToggleBtn, editorMode === 'text' && sty.editorToggleBtnActive]}
+                    onPress={() => setEditorMode('text')}
+                  >
+                    <Ionicons name="code-outline" size={16} color={editorMode === 'text' ? Colors.textLight : Colors.primary} />
+                    <Text style={[sty.editorToggleText, editorMode === 'text' && sty.editorToggleTextActive]}>Text Input</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {editorMode === 'staff' ? (
+                  /* Interactive staff editor */
+                  <FourVoiceEditor
+                    sopranoNotes={sopranoNotes}
+                    altoNotes={altoNotes}
+                    tenorNotes={tenorNotes}
+                    bassNotes={bassNotes}
+                    onSopranoChange={setSopranoNotes}
+                    onAltoChange={setAltoNotes}
+                    onTenorChange={setTenorNotes}
+                    onBassChange={setBassNotes}
+                    tempo={tempoNum}
+                    timeSignature={timeSignature}
+                  />
+                ) : (
+                  /* Text-based input (original) */
+                  <>
+                    {/* Help box */}
+                    <View style={sty.helpBox}>
+                      <Ionicons name="help-circle" size={20} color={Colors.accent} />
+                      <Text style={sty.helpText}>
+                        <Text style={sty.helpCode}>NoteName.Duration</Text> — e.g.{' '}
+                        <Text style={sty.helpCode}>G4.1</Text> = quarter,{' '}
+                        <Text style={sty.helpCode}>A4.2</Text> = half,{' '}
+                        <Text style={sty.helpCode}>C5.0.5</Text> = 8th{'\n'}
+                        <Text style={sty.helpCode}>|</Text> = barline,{' '}
+                        <Text style={sty.helpCode}>~</Text> = tie,{' '}
+                        <Text style={sty.helpCode}>R.1</Text> = rest
+                      </Text>
+                    </View>
+
+                    <VoicePreview label="Soprano" text={sopranoText} color={Colors.soprano} tempo={tempoNum} onChangeText={setSopranoText} />
+                    <VoicePreview label="Alto" text={altoText} color={Colors.alto} tempo={tempoNum} onChangeText={setAltoText} />
+                    <VoicePreview label="Tenor" text={tenorText} color={Colors.tenor} tempo={tempoNum} onChangeText={setTenorText} />
+                    <VoicePreview label="Bass" text={bassText} color={Colors.bass} tempo={tempoNum} onChangeText={setBassText} />
+                  </>
+                )}
+
+                <View style={sty.divider} />
+
+                {/* Score Preview */}
+                {previewHymn && (
+                  <View style={{ marginBottom: Spacing.md }}>
+                    <Text style={sty.sectionTitle}>Score Preview</Text>
+                    <View style={sty.scorePreviewCard}>
+                      <SheetMusicView
+                        hymn={previewHymn}
+                        activeParts={activeParts}
+                        currentBeat={positionMs}
+                        onSeek={handleSeek}
+                      />
+                    </View>
+                  </View>
+                )}
+
+                <View style={sty.divider} />
+
+                <View style={sty.fieldGroup}>
+                  <Text style={sty.label}>Lyrics</Text>
+                  <Text style={sty.sublabel}>Separate verses with a blank line. Use hyphens for syl-la-ble splits.</Text>
+                  <TextInput
+                    style={[sty.input, sty.inputLyrics]}
+                    placeholder={"A-maz-ing grace how sweet the sound\nThat saved a wretch like me\n\n'Twas grace that taught my heart to fear"}
+                    placeholderTextColor={Colors.textMuted}
+                    value={lyricsText}
+                    onChangeText={setLyricsText}
+                    multiline
+                    textAlignVertical="top"
+                  />
+                </View>
+
+                {/* Save button */}
+                <TouchableOpacity
+                  style={[sty.saveBtn, isProcessing && sty.saveBtnDisabled]}
+                  onPress={handleSave}
+                  disabled={isProcessing}
+                >
+                  {isProcessing ? (
+                    <ActivityIndicator color={Colors.textLight} />
+                  ) : (
+                    <>
+                      <Ionicons name="checkmark-circle" size={22} color={Colors.textLight} />
+                      <Text style={sty.saveBtnText}>Save Hymn</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+
+                <View style={{ height: 60 }} />
+              </ScrollView>
             )}
 
-            {/* OCR warnings */}
-            {ocrWarnings.length > 0 && (
-              <View style={sty.warningsBox}>
-                {ocrWarnings.map((w, i) => (
-                  <View key={i} style={sty.warningRow}>
-                    <Ionicons name="information-circle" size={14} color={Colors.accent} />
-                    <Text style={sty.warningText}>{w}</Text>
-                  </View>
-                ))}
+            {/* Multi-voice playback controls at bottom */}
+            {step === 'transcribe' && previewHymn && (
+              <View style={sty.playbackArea}>
+                <VoicePartSelector activeParts={activeParts} onToggle={togglePart} />
+                <PlaybackControls
+                  isPlaying={isPlaying}
+                  isLoading={isLoading}
+                  positionMs={positionMs}
+                  durationMs={durationMs}
+                  onPlayPause={handlePlayPause}
+                  onStop={handleStop}
+                />
               </View>
             )}
-
-            <View style={sty.divider} />
-
-            <Text style={sty.sectionTitle}>
-              {ocrConfidence !== null ? 'Review Transcription' : 'Transcribe from Image'}
-            </Text>
-
-            {/* Basic info */}
-            <View style={sty.fieldGroup}>
-              <Text style={sty.label}>Title</Text>
-              <TextInput
-                style={sty.input}
-                placeholder="Hymn title"
-                placeholderTextColor={Colors.textMuted}
-                value={title}
-                onChangeText={setTitle}
-              />
-            </View>
-
-            <View style={sty.row}>
-              <View style={[sty.fieldGroup, sty.flex]}>
-                <Text style={sty.label}>Key</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  <View style={sty.chipRow}>
-                    {KEY_OPTIONS.map((k) => (
-                      <TouchableOpacity
-                        key={k}
-                        style={[sty.chip, keySignature === k && sty.chipActive]}
-                        onPress={() => setKeySignature(k)}
-                      >
-                        <Text style={[sty.chipText, keySignature === k && sty.chipTextActive]}>{k}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                </ScrollView>
-              </View>
-            </View>
-
-            <View style={sty.row}>
-              <View style={[sty.fieldGroup, sty.flex]}>
-                <Text style={sty.label}>Time Signature</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  <View style={sty.chipRow}>
-                    {TIME_SIG_OPTIONS.map((t) => (
-                      <TouchableOpacity
-                        key={t}
-                        style={[sty.chip, timeSignature === t && sty.chipActive]}
-                        onPress={() => setTimeSignature(t)}
-                      >
-                        <Text style={[sty.chipText, timeSignature === t && sty.chipTextActive]}>{t}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                </ScrollView>
-              </View>
-            </View>
-
-            <View style={sty.fieldGroup}>
-              <Text style={sty.label}>Tempo (BPM)</Text>
-              <TextInput
-                style={[sty.input, { width: 100 }]}
-                placeholder="100"
-                placeholderTextColor={Colors.textMuted}
-                value={tempo}
-                onChangeText={setTempo}
-                keyboardType="numeric"
-              />
-            </View>
-
-            <View style={sty.divider} />
-
-            {/* Help box */}
-            <View style={sty.helpBox}>
-              <Ionicons name="help-circle" size={20} color={Colors.accent} />
-              <Text style={sty.helpText}>
-                <Text style={sty.helpCode}>NoteName.Duration</Text> — e.g.{' '}
-                <Text style={sty.helpCode}>G4.1</Text> = quarter,{' '}
-                <Text style={sty.helpCode}>A4.2</Text> = half,{' '}
-                <Text style={sty.helpCode}>C5.0.5</Text> = 8th{'\n'}
-                <Text style={sty.helpCode}>|</Text> = barline,{' '}
-                <Text style={sty.helpCode}>~</Text> = tie,{' '}
-                <Text style={sty.helpCode}>R.1</Text> = rest
-              </Text>
-            </View>
-
-            {/* Voice parts with preview & playback */}
-            <VoicePreview
-              label="Soprano"
-              text={sopranoText}
-              color={Colors.soprano}
-              tempo={tempoNum}
-              onChangeText={setSopranoText}
-            />
-            <VoicePreview
-              label="Alto"
-              text={altoText}
-              color={Colors.alto}
-              tempo={tempoNum}
-              onChangeText={setAltoText}
-            />
-            <VoicePreview
-              label="Tenor"
-              text={tenorText}
-              color={Colors.tenor}
-              tempo={tempoNum}
-              onChangeText={setTenorText}
-            />
-            <VoicePreview
-              label="Bass"
-              text={bassText}
-              color={Colors.bass}
-              tempo={tempoNum}
-              onChangeText={setBassText}
-            />
-
-            <View style={sty.divider} />
-
-            <View style={sty.fieldGroup}>
-              <Text style={sty.label}>Lyrics</Text>
-              <Text style={sty.sublabel}>Separate verses with a blank line. Use hyphens for syl-la-ble splits.</Text>
-              <TextInput
-                style={[sty.input, sty.inputLyrics]}
-                placeholder={"A-maz-ing grace how sweet the sound\nThat saved a wretch like me\n\n'Twas grace that taught my heart to fear"}
-                placeholderTextColor={Colors.textMuted}
-                value={lyricsText}
-                onChangeText={setLyricsText}
-                multiline
-                textAlignVertical="top"
-              />
-            </View>
-
-            {/* Save button */}
-            <TouchableOpacity
-              style={[sty.saveBtn, isProcessing && sty.saveBtnDisabled]}
-              onPress={handleSave}
-              disabled={isProcessing}
-            >
-              {isProcessing ? (
-                <ActivityIndicator color={Colors.textLight} />
-              ) : (
-                <>
-                  <Ionicons name="checkmark-circle" size={22} color={Colors.textLight} />
-                  <Text style={sty.saveBtnText}>Save Hymn</Text>
-                </>
-              )}
-            </TouchableOpacity>
-
-            <View style={{ height: 60 }} />
-          </ScrollView>
+          </View>
         )}
       </KeyboardAvoidingView>
     </>
@@ -1338,5 +1536,92 @@ const sty = StyleSheet.create({
     fontSize: FontSize.md,
     fontWeight: '700',
     color: Colors.textLight,
+  },
+  editorToggle: {
+    flexDirection: 'row',
+    marginBottom: Spacing.md,
+    backgroundColor: Colors.surfaceAlt,
+    borderRadius: BorderRadius.lg,
+    padding: 3,
+  },
+  editorToggleBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.md,
+    gap: 6,
+  },
+  editorToggleBtnActive: {
+    backgroundColor: Colors.primary,
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.2,
+    shadowRadius: 2,
+  },
+  editorToggleText: {
+    fontSize: FontSize.sm,
+    fontWeight: '600',
+    color: Colors.primary,
+  },
+  editorToggleTextActive: {
+    color: Colors.textLight,
+  },
+
+  /* Editor tabs (source image / score) */
+  editorTabBar: {
+    flexDirection: 'row',
+    backgroundColor: Colors.surfaceAlt,
+    marginHorizontal: Spacing.md,
+    marginTop: Spacing.sm,
+    borderRadius: BorderRadius.lg,
+    padding: 3,
+  },
+  editorTabBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.md,
+    gap: 6,
+  },
+  editorTabBtnActive: {
+    backgroundColor: Colors.primary,
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.2,
+    shadowRadius: 2,
+  },
+  editorTabText: {
+    fontSize: FontSize.sm,
+    fontWeight: '600',
+    color: Colors.primary,
+  },
+  editorTabTextActive: {
+    color: Colors.textLight,
+  },
+  scorePreviewCard: {
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.surface,
+    overflow: 'hidden',
+  },
+  playbackArea: {
+    backgroundColor: Colors.surface,
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+    paddingBottom: 34,
+    paddingTop: Spacing.sm,
+    paddingHorizontal: Spacing.lg,
+    elevation: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -3 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
   },
 });

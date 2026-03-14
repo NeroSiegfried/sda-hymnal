@@ -10,8 +10,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 
-const OCR_API_KEY_STORAGE = '@sda_hymnal_ocr_api_key';
 const OCR_PROVIDER_STORAGE = '@sda_hymnal_ocr_provider';
+
+// Per-provider API key storage keys
+const OCR_KEY_PREFIX = '@sda_hymnal_ocr_key_';
+// Legacy single-key storage (migrated on first read)
+const OCR_LEGACY_KEY = '@sda_hymnal_ocr_api_key';
 
 export type OcrProvider = 'openai' | 'google' | 'groq';
 
@@ -39,15 +43,49 @@ export interface StaffNote {
 }
 
 /* ══════════════════════════════════════════════════════════════
-   PERSISTED SETTINGS
+   PERSISTED SETTINGS — PER-PROVIDER API KEYS
    ══════════════════════════════════════════════════════════════ */
 
+/** Set an API key for a specific provider */
+export async function setOcrApiKeyForProvider(provider: OcrProvider, key: string): Promise<void> {
+  await AsyncStorage.setItem(`${OCR_KEY_PREFIX}${provider}`, key);
+}
+
+/** Get the API key for a specific provider */
+export async function getOcrApiKeyForProvider(provider: OcrProvider): Promise<string | null> {
+  const key = await AsyncStorage.getItem(`${OCR_KEY_PREFIX}${provider}`);
+  if (key) return key;
+
+  // Migrate legacy single key: if per-provider key is missing, check legacy
+  const legacy = await AsyncStorage.getItem(OCR_LEGACY_KEY);
+  if (legacy) {
+    // Save legacy key under the current active provider, then clear legacy
+    await AsyncStorage.setItem(`${OCR_KEY_PREFIX}${provider}`, legacy);
+    await AsyncStorage.removeItem(OCR_LEGACY_KEY);
+    return legacy;
+  }
+  return null;
+}
+
+/** Clear the API key for a specific provider */
+export async function clearOcrApiKeyForProvider(provider: OcrProvider): Promise<void> {
+  await AsyncStorage.removeItem(`${OCR_KEY_PREFIX}${provider}`);
+}
+
+/** Convenience: get/set using the currently active provider */
 export async function setOcrApiKey(key: string): Promise<void> {
-  await AsyncStorage.setItem(OCR_API_KEY_STORAGE, key);
+  const provider = await getOcrProvider();
+  await setOcrApiKeyForProvider(provider, key);
 }
 
 export async function getOcrApiKey(): Promise<string | null> {
-  return AsyncStorage.getItem(OCR_API_KEY_STORAGE);
+  const provider = await getOcrProvider();
+  return getOcrApiKeyForProvider(provider);
+}
+
+export async function clearOcrApiKey(): Promise<void> {
+  const provider = await getOcrProvider();
+  await clearOcrApiKeyForProvider(provider);
 }
 
 export async function setOcrProvider(provider: OcrProvider): Promise<void> {
@@ -59,13 +97,33 @@ export async function getOcrProvider(): Promise<OcrProvider> {
   return (p as OcrProvider) || 'groq';
 }
 
-export async function clearOcrApiKey(): Promise<void> {
-  await AsyncStorage.removeItem(OCR_API_KEY_STORAGE);
-}
-
+/** Check if the currently selected provider has an API key configured */
 export async function isOcrConfigured(): Promise<boolean> {
   const key = await getOcrApiKey();
   return !!key && key.length > 0;
+}
+
+/** Get all provider keys (for the settings modal) */
+export async function getAllOcrApiKeys(): Promise<Record<OcrProvider, string>> {
+  const [openai, google, groq] = await Promise.all([
+    getOcrApiKeyForProvider('openai'),
+    getOcrApiKeyForProvider('google'),
+    getOcrApiKeyForProvider('groq'),
+  ]);
+  return {
+    openai: openai || '',
+    google: google || '',
+    groq: groq || '',
+  };
+}
+
+/** Save all provider keys at once */
+export async function setAllOcrApiKeys(keys: Record<OcrProvider, string>): Promise<void> {
+  await Promise.all([
+    keys.openai ? setOcrApiKeyForProvider('openai', keys.openai) : clearOcrApiKeyForProvider('openai'),
+    keys.google ? setOcrApiKeyForProvider('google', keys.google) : clearOcrApiKeyForProvider('google'),
+    keys.groq ? setOcrApiKeyForProvider('groq', keys.groq) : clearOcrApiKeyForProvider('groq'),
+  ]);
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -613,10 +671,10 @@ function staffNotesToString(notes: StaffNote[]): string {
    ══════════════════════════════════════════════════════════════ */
 
 export async function recognizeSheetMusic(imageUri: string): Promise<OcrResult> {
-  const apiKey = await getOcrApiKey();
+  const provider = await getOcrProvider();
+  const apiKey = await getOcrApiKeyForProvider(provider);
   if (!apiKey) throw new Error('NO_API_KEY');
 
-  const provider = await getOcrProvider();
   const b64 = await imageToBase64(imageUri);
 
   switch (provider) {

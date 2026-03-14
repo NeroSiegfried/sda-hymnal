@@ -1,12 +1,51 @@
-import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Alert } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Colors, Spacing, FontSize, BorderRadius } from '../../src/constants/theme';
 import { useCustomHymns } from '../../src/store/customHymns';
+import { useAuth } from '../../src/store/auth';
+import { useSuggestions } from '../../src/store/suggestions';
 
 export default function CreateTab() {
   const router = useRouter();
   const { customHymns, deleteHymn } = useCustomHymns();
+  const { user } = useAuth();
+  const { submitSuggestion } = useSuggestions();
+
+  const handleDelete = (number: number, title: string) => {
+    Alert.alert('Delete Hymn', `Are you sure you want to delete "${title}"?`, [
+      { text: 'Cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => deleteHymn(number) },
+    ]);
+  };
+
+  const handleSuggest = async (number: number) => {
+    if (!user) {
+      Alert.alert('Sign In Required', 'Please sign in to suggest hymns to the community.', [
+        { text: 'Cancel' },
+        { text: 'Sign In', onPress: () => router.push('/auth') },
+      ]);
+      return;
+    }
+    const hymn = customHymns.find(h => h.number === number);
+    if (!hymn) return;
+
+    Alert.alert(
+      'Suggest Hymn',
+      `Submit "${hymn.title}" as a suggestion for the community?`,
+      [
+        { text: 'Cancel' },
+        {
+          text: 'Submit',
+          onPress: async () => {
+            const { number: _, ...hymnData } = hymn;
+            await submitSuggestion(hymnData, user.id, user.displayName);
+            Alert.alert('Submitted!', 'Your hymn has been submitted for community review.');
+          },
+        },
+      ],
+    );
+  };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -54,12 +93,29 @@ export default function CreateTab() {
                   </Text>
                 </View>
               </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => deleteHymn(h.number)}
-                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              >
-                <Ionicons name="trash-outline" size={20} color={Colors.error} />
-              </TouchableOpacity>
+              <View style={styles.hymnActions}>
+                <TouchableOpacity
+                  onPress={() => router.push(`/hymn/edit?id=${h.number}`)}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  style={styles.actionIconBtn}
+                >
+                  <Ionicons name="create-outline" size={18} color={Colors.primary} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => handleSuggest(h.number)}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  style={styles.actionIconBtn}
+                >
+                  <Ionicons name="share-outline" size={18} color={Colors.accent} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => handleDelete(h.number, h.title)}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  style={styles.actionIconBtn}
+                >
+                  <Ionicons name="trash-outline" size={18} color={Colors.error} />
+                </TouchableOpacity>
+              </View>
             </View>
           ))}
         </View>
@@ -115,9 +171,6 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     gap: Spacing.xs,
   },
-  actionCardDisabled: {
-    opacity: 0.5,
-  },
   actionTitle: {
     fontSize: FontSize.md,
     fontWeight: '600',
@@ -127,9 +180,6 @@ const styles = StyleSheet.create({
     fontSize: FontSize.xs,
     color: Colors.textSecondary,
     textAlign: 'center',
-  },
-  textDisabled: {
-    color: Colors.textMuted,
   },
   listSection: {
     marginTop: Spacing.sm,
@@ -174,6 +224,18 @@ const styles = StyleSheet.create({
     fontSize: FontSize.xs,
     color: Colors.textSecondary,
     marginTop: 2,
+  },
+  hymnActions: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  actionIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: Colors.surfaceAlt,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   emptyState: {
     alignItems: 'center',

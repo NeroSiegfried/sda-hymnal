@@ -36,6 +36,8 @@ export default function HymnDetailScreen() {
   const hymnNumber = parseInt(id || '0', 10);
   const { getHymn: getCustomHymn } = useCustomHymns();
   const hymn = hymnMap.get(hymnNumber) || getCustomHymn(hymnNumber);
+  const isCustomHymn = !!getCustomHymn(hymnNumber);
+  const isOfficialHymn = !!hymnMap.get(hymnNumber);
 
   const { isFavourite, toggleFavourite } = useFavourites();
 
@@ -163,17 +165,35 @@ export default function HymnDetailScreen() {
             </TouchableOpacity>
           ),
           headerRight: () => (
-            <TouchableOpacity
-              onPress={() => toggleFavourite(hymn.number)}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              style={{ paddingRight: 8 }}
-            >
-              <Ionicons
-                name={isFavourite(hymn.number) ? 'heart' : 'heart-outline'}
-                size={24}
-                color={isFavourite(hymn.number) ? Colors.favourite : Colors.textLight}
-              />
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 8 }}>
+              {/* Clone button (available for all hymns) */}
+              <TouchableOpacity
+                onPress={() => router.push(`/hymn/edit?id=${hymn.number}&clone=true`)}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Ionicons name="copy-outline" size={22} color={Colors.textLight} />
+              </TouchableOpacity>
+              {/* Edit button (only for custom hymns) */}
+              {isCustomHymn && (
+                <TouchableOpacity
+                  onPress={() => router.push(`/hymn/edit?id=${hymn.number}`)}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                >
+                  <Ionicons name="create-outline" size={22} color={Colors.textLight} />
+                </TouchableOpacity>
+              )}
+              {/* Favourite button */}
+              <TouchableOpacity
+                onPress={() => toggleFavourite(hymn.number)}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Ionicons
+                  name={isFavourite(hymn.number) ? 'heart' : 'heart-outline'}
+                  size={24}
+                  color={isFavourite(hymn.number) ? Colors.favourite : Colors.textLight}
+                />
+              </TouchableOpacity>
+            </View>
           ),
         }}
       />
