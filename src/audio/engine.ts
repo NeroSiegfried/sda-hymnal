@@ -7,6 +7,7 @@
 
 import { Platform } from 'react-native';
 import { Audio, AVPlaybackStatus } from 'expo-av';
+import { File, Paths } from 'expo-file-system';
 import { Note, VoicePart, VoicePartData } from '../types';
 
 const SAMPLE_RATE = 22050;
@@ -83,12 +84,19 @@ function encodeWAV(samples: Float32Array): Uint8Array {
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = '';
+  const CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let result = '';
   const len = bytes.length;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < len; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < len ? bytes[i + 1] : 0;
+    const b2 = i + 2 < len ? bytes[i + 2] : 0;
+    result += CHARS[b0 >> 2];
+    result += CHARS[((b0 & 3) << 4) | (b1 >> 4)];
+    result += i + 1 < len ? CHARS[((b1 & 15) << 2) | (b2 >> 6)] : '=';
+    result += i + 2 < len ? CHARS[b2 & 63] : '=';
   }
-  return btoa(binary);
+  return result;
 }
 
 /* ─── Web Audio playback ───────────────────────────────────── */
@@ -195,8 +203,7 @@ class NativeAudioPlayer {
     const wavBytes = encodeWAV(pcm);
     const base64 = uint8ToBase64(wavBytes);
 
-    // Use the new expo-file-system File API
-    const { File, Paths } = await import('expo-file-system');
+    // Write WAV file using the expo-file-system File API (SDK 54+)
     const wavFile = new File(Paths.cache, 'hymn_playback.wav');
     if (wavFile.exists) {
       wavFile.delete();

@@ -28,12 +28,12 @@ export default function CreateTab() {
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.actionCard, styles.actionCardDisabled]}
-          disabled
+          style={styles.actionCard}
+          onPress={() => router.push('/hymn/scan')}
         >
-          <Ionicons name="camera-outline" size={32} color={Colors.textMuted} />
-          <Text style={[styles.actionTitle, styles.textDisabled]}>Scan Image</Text>
-          <Text style={[styles.actionDesc, styles.textDisabled]}>Coming soon</Text>
+          <Ionicons name="camera-outline" size={32} color={Colors.accent} />
+          <Text style={styles.actionTitle}>Scan Image</Text>
+          <Text style={styles.actionDesc}>Transcribe from a photo of sheet music</Text>
         </TouchableOpacity>
       </View>
 

@@ -8,8 +8,8 @@ import {
   Dimensions,
   Alert,
 } from 'react-native';
-import { useLocalSearchParams, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useLocalSearchParams, Stack, useRouter } from 'expo-router';
 import { hymnMap } from '../../src/data/hymns';
 import { useFavourites } from '../../src/store/favourites';
 import { useCustomHymns } from '../../src/store/customHymns';
@@ -32,6 +32,7 @@ const VOICE_PART_COLORS: Record<VoicePart, string> = {
 
 export default function HymnDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const router = useRouter();
   const hymnNumber = parseInt(id || '0', 10);
   const { getHymn: getCustomHymn } = useCustomHymns();
   const hymn = hymnMap.get(hymnNumber) || getCustomHymn(hymnNumber);
@@ -123,6 +124,19 @@ export default function HymnDetailScreen() {
   if (!hymn) {
     return (
       <View style={styles.errorContainer}>
+        <Stack.Screen
+          options={{
+            title: 'Not Found',
+            headerLeft: () => (
+              <TouchableOpacity
+                onPress={() => router.canGoBack() ? router.back() : router.replace('/')}
+                style={{ paddingRight: 16 }}
+              >
+                <Ionicons name="arrow-back" size={24} color={Colors.textLight} />
+              </TouchableOpacity>
+            ),
+          }}
+        />
         <Ionicons name="alert-circle-outline" size={64} color={Colors.error} />
         <Text style={styles.errorText}>Hymn not found</Text>
       </View>
@@ -134,6 +148,14 @@ export default function HymnDetailScreen() {
       <Stack.Screen
         options={{
           title: `#${hymn.number} ${hymn.title}`,
+          headerLeft: () => (
+            <TouchableOpacity
+              onPress={() => router.canGoBack() ? router.back() : router.replace('/')}
+              style={{ paddingRight: 16 }}
+            >
+              <Ionicons name="arrow-back" size={24} color={Colors.textLight} />
+            </TouchableOpacity>
+          ),
           headerRight: () => (
             <TouchableOpacity
               onPress={() => toggleFavourite(hymn.number)}

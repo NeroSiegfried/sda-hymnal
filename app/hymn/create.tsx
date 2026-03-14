@@ -21,7 +21,7 @@ import { Note, Hymn } from '../../src/types';
    ═══════════════════════════════════════════════════════════════ */
 
 const KEY_OPTIONS = ['C', 'G', 'D', 'A', 'E', 'B', 'F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb'];
-const TIME_SIG_OPTIONS = ['4/4', '3/4', '2/4', '6/8', '3/8', '2/2'];
+const TIME_SIG_OPTIONS = ['4/4', '3/4', '2/4', '6/8', '9/8', '12/8', '3/2', '2/2', '3/8'];
 
 const MIDI_NOTE_MAP: Record<string, number> = {
   'C2': 36, 'D2': 38, 'E2': 40, 'F2': 41, 'G2': 43, 'A2': 45, 'B2': 47,
@@ -451,11 +451,16 @@ export default function CreateHymnScreen() {
                   <Ionicons name="help-circle" size={20} color={Colors.accent} />
                   <Text style={sty.helpText}>
                     Enter notes as: <Text style={sty.helpCode}>NoteName.Duration</Text>{'\n'}
-                    Examples: <Text style={sty.helpCode}>G4.1</Text> = G4 quarter,{' '}
-                    <Text style={sty.helpCode}>A4.2</Text> = A4 half{'\n'}
+                    Examples: <Text style={sty.helpCode}>G4.1</Text> = quarter,{' '}
+                    <Text style={sty.helpCode}>A4.2</Text> = half,{' '}
+                    <Text style={sty.helpCode}>C5.0.5</Text> = 8th,{' '}
+                    <Text style={sty.helpCode}>D4.0.25</Text> = 16th{'\n'}
+                    Dotted: <Text style={sty.helpCode}>E4.1.5</Text> = dotted quarter,{' '}
+                    <Text style={sty.helpCode}>F4.3</Text> = dotted half{'\n'}
                     Use <Text style={sty.helpCode}>|</Text> for bar lines,{' '}
                     <Text style={sty.helpCode}>~</Text> for ties{'\n'}
-                    Use <Text style={sty.helpCode}>R.1</Text> for a quarter rest{'\n'}
+                    Rests: <Text style={sty.helpCode}>R.1</Text> (quarter),{' '}
+                    <Text style={sty.helpCode}>R.0.5</Text> (8th rest){'\n'}
                     Sharps: <Text style={sty.helpCode}>F#4.1</Text>, Flats: <Text style={sty.helpCode}>Bb4.1</Text>
                   </Text>
                 </View>

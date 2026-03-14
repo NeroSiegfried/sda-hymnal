@@ -32,6 +32,13 @@ export default function RootLayout() {
               headerBackTitle: 'Back',
             }}
           />
+          <Stack.Screen
+            name="hymn/scan"
+            options={{
+              title: 'Scan Sheet Music',
+              headerBackTitle: 'Back',
+            }}
+          />
         </Stack>
       </CustomHymnsProvider>
     </FavouritesProvider>

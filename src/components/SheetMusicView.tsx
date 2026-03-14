@@ -213,12 +213,18 @@ function NoteGlyph({ x, y, noteType: nt, color, stemUp }: {
           <G>
             <Line x1={sx} y1={y} x2={sx} y2={sy2} stroke={color} strokeWidth={1.2} />
             {hasFlag(nt) && Array.from({ length: flagCount(nt) }).map((_, i) => {
-              const fy = stemUp ? sy2 + i * 7 : sy2 - i * 7;
+              // Leaf-shaped musical flag: a gentle teardrop curving away from the stem
+              const fy = stemUp ? sy2 + i * 8 : sy2 - i * 8;
               const dir = stemUp ? 1 : -1;
-              const d = stemUp
-                ? `M${sx},${fy} C${sx + 8},${fy + 4 * dir} ${sx + 10},${fy + 8 * dir} ${sx + 6},${fy + 14 * dir}`
-                : `M${sx},${fy} C${sx - 8},${fy + 4 * dir} ${sx - 10},${fy + 8 * dir} ${sx - 6},${fy + 14 * dir}`;
-              return <Path key={i} d={d} stroke={color} strokeWidth={1.3} fill="none" />;
+              // Outer edge: wide sweeping curve outward
+              // Inner edge: tighter curve back, creating a tapered leaf shape
+              const d = [
+                `M${sx},${fy}`,
+                `C${sx + 3},${fy + 4 * dir} ${sx + 9},${fy + 7 * dir} ${sx + 8},${fy + 14 * dir}`,
+                `C${sx + 7},${fy + 12 * dir} ${sx + 3},${fy + 10 * dir} ${sx},${fy + 8 * dir}`,
+                'Z',
+              ].join(' ');
+              return <Path key={i} d={d} fill={color} />;
             })}
           </G>
         );
