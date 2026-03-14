@@ -159,6 +159,14 @@ class WebAudioPlayer {
     this.statusCb?.(0, false);
   }
 
+  async seek(posMs: number) {
+    const wasPl = this._isPlaying;
+    if (wasPl) await this.pause();
+    this.pauseOffset = Math.max(0, Math.min(posMs / 1000, this._duration));
+    this.statusCb?.(this.pauseOffset * 1000, false);
+    if (wasPl) await this.play();
+  }
+
   getDurationMs() { return this._duration * 1000; }
 
   onStatus(cb: (pos: number, playing: boolean) => void) { this.statusCb = cb; }
@@ -236,6 +244,9 @@ class NativeAudioPlayer {
       await this.sound.setPositionAsync(0);
     }
   }
+  async seek(posMs: number) {
+    if (this.sound) await this.sound.setPositionAsync(Math.max(0, Math.min(posMs, this._duration)));
+  }
   getDurationMs() { return this._duration; }
   onStatus(cb: (pos: number, playing: boolean) => void) { this.statusCb = cb; }
   async unload() {
@@ -254,6 +265,7 @@ export interface HymnAudioEngine {
   play(): Promise<void>;
   pause(): Promise<void>;
   stop(): Promise<void>;
+  seek(positionMs: number): Promise<void>;
   getDurationMs(): number;
   onStatusUpdate(cb: (positionMs: number, isPlaying: boolean) => void): void;
   unload(): Promise<void>;
@@ -277,6 +289,7 @@ export function createHymnAudioEngine(): HymnAudioEngine {
     play: () => player.play(),
     pause: () => player.pause(),
     stop: () => player.stop(),
+    seek: (ms: number) => player.seek(ms),
     getDurationMs: () => player.getDurationMs(),
     onStatusUpdate: (cb) => player.onStatus(cb),
     unload: () => player.unload(),

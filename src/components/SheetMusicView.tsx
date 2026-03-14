@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { View, Text, StyleSheet, Dimensions } from 'react-native';
+import React, { useMemo, useRef, useCallback } from 'react';
+import { View, Text, StyleSheet, Dimensions, PanResponder } from 'react-native';
 import Svg, {
   Line,
   Rect,
@@ -388,6 +388,7 @@ interface Measure {
   naturalWidth: number;
 }
 
+/** Build measures from a single voice part's note array */
 function buildMeasures(notes: Note[]): Measure[] {
   const measures: Measure[] = [];
   let curStart = 0;
@@ -407,33 +408,281 @@ function buildMeasures(notes: Note[]): Measure[] {
   return measures;
 }
 
+/**
+ * Build a unified measure list that uses the *maximum* beat count per measure
+ * across all four voice parts. This ensures all parts share the same measure
+ * widths even when they have different numbers of notes.
+ */
+function buildUnifiedMeasures(hymn: Hymn): { measures: Measure[]; partMeasures: Record<VoicePart, Measure[]> } {
+  const parts: VoicePart[] = ['soprano', 'alto', 'tenor', 'bass'];
+  const partMeasures: Record<VoicePart, Measure[]> = {
+    soprano: buildMeasures(hymn.voiceParts.soprano.notes),
+    alto: buildMeasures(hymn.voiceParts.alto.notes),
+    tenor: buildMeasures(hymn.voiceParts.tenor.notes),
+    bass: buildMeasures(hymn.voiceParts.bass.notes),
+  };
+  // Use soprano as the primary measure structure (it determines the number of measures)
+  const sopranoM = partMeasures.soprano;
+  const unified: Measure[] = sopranoM.map((sm, mi) => {
+    let maxBeats = sm.beats;
+    for (const p of parts) {
+      const pm = partMeasures[p][mi];
+      if (pm) maxBeats = Math.max(maxBeats, pm.beats);
+    }
+    return { startIdx: sm.startIdx, count: sm.count, beats: maxBeats, naturalWidth: maxBeats * PX_PER_BEAT };
+  });
+  return { measures: unified, partMeasures };
+}
+
 interface SystemLayout {
   measures: Measure[];
   contentWidth: number;
   stretchFactor: number;
+  /** index into the unified measures array */
+  measureStartIdx: number;
 }
 
 function buildSystemsFromMeasures(measures: Measure[], usableWidth: number): SystemLayout[] {
   const systems: SystemLayout[] = [];
   let cur: Measure[] = [];
   let curW = 0;
+  let startIdx = 0;
+  let curStartIdx = 0;
 
-  for (const m of measures) {
+  for (let i = 0; i < measures.length; i++) {
+    const m = measures[i];
     const mw = m.naturalWidth + BAR_CLEARANCE;
     if (cur.length > 0 && curW + mw > usableWidth) {
       const stretch = usableWidth / curW;
-      systems.push({ measures: cur, contentWidth: curW, stretchFactor: stretch });
+      systems.push({ measures: cur, contentWidth: curW, stretchFactor: stretch, measureStartIdx: curStartIdx });
       cur = [];
       curW = 0;
+      curStartIdx = i;
     }
     cur.push(m);
     curW += mw;
   }
   if (cur.length > 0) {
     const stretch = curW < usableWidth * 0.5 ? 1 : usableWidth / curW;
-    systems.push({ measures: cur, contentWidth: curW, stretchFactor: stretch });
+    systems.push({ measures: cur, contentWidth: curW, stretchFactor: stretch, measureStartIdx: curStartIdx });
   }
   return systems;
+}
+
+/** Compute the X position for each note within a measure based on its beat offset.
+ *  Notes are placed at their beat onset, with a small inset so the first note
+ *  isn't jammed against the barline. This ensures a soprano dotted-half note
+ *  in a 3-beat measure aligns with the first alto note, not the center. */
+function computePartNotePositions(
+  partNotes: Note[],
+  partMeasure: Measure,
+  noteAreaStart: number,
+  noteAreaWidth: number,
+  measureBeats: number,
+): { x: number; noteIdx: number }[] {
+  const beatScale = noteAreaWidth / Math.max(measureBeats, 0.5);
+  const ONSET_INSET = NOTE_RX + 2; // small inset so heads don't touch the barline
+  const result: { x: number; noteIdx: number }[] = [];
+  let beatOffset = 0;
+  for (let ni = 0; ni < partMeasure.count; ni++) {
+    const noteIdx = partMeasure.startIdx + ni;
+    const note = partNotes[noteIdx];
+    if (!note) continue;
+    const nx = noteAreaStart + ONSET_INSET + beatOffset * beatScale;
+    result.push({ x: nx, noteIdx });
+    beatOffset += note.duration;
+  }
+  return result;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   BEAM RENDERING
+   ═══════════════════════════════════════════════════════════════ */
+
+/** Group consecutive flagged notes that share the same beamGroup id */
+function collectBeamGroups(
+  positions: { x: number; noteIdx: number }[],
+  partNotes: Note[],
+): { noteIndices: number[]; xs: number[] }[] {
+  const groups: { noteIndices: number[]; xs: number[] }[] = [];
+  let curGroup: { noteIndices: number[]; xs: number[] } | null = null;
+  let prevBeamId: number | undefined;
+
+  for (const { x, noteIdx } of positions) {
+    const note = partNotes[noteIdx];
+    if (!note || note.isRest || note.midi === 0) {
+      if (curGroup && curGroup.noteIndices.length >= 2) groups.push(curGroup);
+      curGroup = null;
+      prevBeamId = undefined;
+      continue;
+    }
+    const nt = getNoteType(note);
+    const fc = flagCount(nt);
+    if (fc > 0 && note.beamGroup !== undefined) {
+      if (curGroup && note.beamGroup === prevBeamId) {
+        curGroup.noteIndices.push(noteIdx);
+        curGroup.xs.push(x);
+      } else {
+        if (curGroup && curGroup.noteIndices.length >= 2) groups.push(curGroup);
+        curGroup = { noteIndices: [noteIdx], xs: [x] };
+      }
+      prevBeamId = note.beamGroup;
+    } else {
+      // Even without beamGroup, group consecutive eighth/sixteenth notes
+      if (fc > 0) {
+        if (curGroup) {
+          curGroup.noteIndices.push(noteIdx);
+          curGroup.xs.push(x);
+        } else {
+          curGroup = { noteIndices: [noteIdx], xs: [x] };
+        }
+        prevBeamId = note.beamGroup;
+      } else {
+        if (curGroup && curGroup.noteIndices.length >= 2) groups.push(curGroup);
+        curGroup = null;
+        prevBeamId = undefined;
+      }
+    }
+  }
+  if (curGroup && curGroup.noteIndices.length >= 2) groups.push(curGroup);
+  return groups;
+}
+
+function BeamGroup({ xs, ys, stemUp, color, notes }: {
+  xs: number[]; ys: number[]; stemUp: boolean; color: string; notes: Note[];
+}) {
+  const BEAM_THICK = 3;
+  const BEAM_GAP = 4;
+  const els: React.ReactElement[] = [];
+
+  // Compute stem endpoints
+  const stemXs = xs.map((x) => stemUp ? x + NOTE_RX - 0.5 : x - NOTE_RX + 0.5);
+  const stemEnds = ys.map((y) => stemUp ? y - STEM_LEN : y + STEM_LEN);
+
+  // Draw stems
+  for (let i = 0; i < xs.length; i++) {
+    els.push(
+      <Line key={`bstem-${i}`}
+        x1={stemXs[i]} y1={ys[i]}
+        x2={stemXs[i]} y2={stemEnds[i]}
+        stroke={color} strokeWidth={1.2} />
+    );
+  }
+
+  // Primary beam across all notes
+  const y1 = stemEnds[0];
+  const y2 = stemEnds[stemEnds.length - 1];
+  els.push(
+    <Line key="beam-primary"
+      x1={stemXs[0]} y1={y1}
+      x2={stemXs[stemXs.length - 1]} y2={y2}
+      stroke={color} strokeWidth={BEAM_THICK}
+      strokeLinecap="butt" />
+  );
+
+  // Secondary beams for sixteenth notes
+  for (let i = 0; i < notes.length; i++) {
+    const fc = flagCount(getNoteType(notes[i]));
+    if (fc >= 2) {
+      const dir = stemUp ? 1 : -1;
+      const beamY1Off = BEAM_GAP * dir;
+      // Interpolate Y along primary beam
+      const t = xs.length > 1 ? i / (xs.length - 1) : 0;
+      const baseY = y1 + (y2 - y1) * t;
+      const secY = baseY + beamY1Off;
+
+      // Draw secondary beam as a stub
+      const prevX = i > 0 ? stemXs[i - 1] : stemXs[i] - 6;
+      const nextX = i < xs.length - 1 ? stemXs[i + 1] : stemXs[i] + 6;
+      // Check if neighbours also have 2 flags
+      const prevFc = i > 0 ? flagCount(getNoteType(notes[i - 1])) : 0;
+      const nextFc = i < notes.length - 1 ? flagCount(getNoteType(notes[i + 1])) : 0;
+
+      if (prevFc >= 2 && nextFc >= 2) {
+        // Already covered by full secondary beam drawn at group level below
+      } else if (prevFc >= 2) {
+        // Extend back
+      } else {
+        // Stub towards next
+        const stubEnd = i < xs.length - 1 ? (stemXs[i] + nextX) / 2 : stemXs[i] + 6;
+        const tStub = xs.length > 1 ? (stubEnd - stemXs[0]) / (stemXs[stemXs.length - 1] - stemXs[0]) : 0;
+        const stubEndY = y1 + (y2 - y1) * tStub + beamY1Off;
+        els.push(
+          <Line key={`beam-sec-${i}`}
+            x1={stemXs[i]} y1={secY}
+            x2={stubEnd} y2={stubEndY}
+            stroke={color} strokeWidth={BEAM_THICK}
+            strokeLinecap="butt" />
+        );
+      }
+    }
+  }
+
+  return <G>{els}</G>;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   TRIPLET BRACKET
+   ═══════════════════════════════════════════════════════════════ */
+function TripletBracket({ x1, x2, y, above }: { x1: number; x2: number; y: number; above: boolean }) {
+  const bracketH = 5;
+  const dir = above ? -1 : 1;
+  const by = y + dir * 4;
+  const ty = by + dir * bracketH;
+  const mx = (x1 + x2) / 2;
+  const textGap = 7;
+  return (
+    <G>
+      {/* Left bracket arm */}
+      <Line x1={x1} y1={by} x2={x1} y2={ty} stroke={STAFF_COLOR} strokeWidth={0.8} />
+      <Line x1={x1} y1={ty} x2={mx - textGap} y2={ty} stroke={STAFF_COLOR} strokeWidth={0.8} />
+      {/* Right bracket arm */}
+      <Line x1={x2} y1={by} x2={x2} y2={ty} stroke={STAFF_COLOR} strokeWidth={0.8} />
+      <Line x1={x2} y1={ty} x2={mx + textGap} y2={ty} stroke={STAFF_COLOR} strokeWidth={0.8} />
+      {/* "3" label */}
+      <SvgText x={mx} y={ty + (above ? -1 : 8)} fontSize={8} fontWeight="bold"
+        fill={STAFF_COLOR} textAnchor="middle" fontFamily="serif">3</SvgText>
+    </G>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   NOTE HEAD COLLISION DETECTION
+   ═══════════════════════════════════════════════════════════════ */
+
+/**
+ * When two notes on the same staff (e.g. soprano & alto) are at the same X
+ * position and only 1 diatonic step apart, their noteheads would overlap.
+ *
+ * Standard engraving rule for seconds:
+ * - The higher note goes to the RIGHT of the shared stem position
+ * - The lower note goes to the LEFT (default position)
+ * - Both stems stay aligned (or nearly so)
+ *
+ * midi1 = the voice being rendered now, midi2 = its paired voice.
+ * stemUp1 = true means midi1 is the upper voice (soprano/tenor).
+ */
+function computeNoteOffset(
+  midi1: number, midi2: number, stemUp1: boolean
+): { offset1: number; offset2: number } {
+  const d1 = midiToDiatonic(midi1);
+  const d2 = midiToDiatonic(midi2);
+  const diff = Math.abs(d1 - d2);
+  if (diff > 1) return { offset1: 0, offset2: 0 };
+  // Notes are a second apart (adjacent).
+  // Standard engraving: higher note LEFT (at stem), lower note RIGHT (offset).
+  // Both stems share the same X so they align vertically.
+  const offsetPx = NOTE_RX * 2 - 1;
+  if (d1 > d2) {
+    // midi1 is higher → stays at default (left); midi2 (lower) goes right
+    return { offset1: 0, offset2: offsetPx };
+  } else if (d1 < d2) {
+    // midi2 is higher → stays at default; midi1 (lower) goes right
+    return { offset1: offsetPx, offset2: 0 };
+  }
+  // Unison — offset the lower voice slightly right for visibility
+  if (!stemUp1) return { offset1: offsetPx, offset2: 0 };
+  return { offset1: 0, offset2: 0 };
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -444,10 +693,11 @@ interface Props {
   hymn: Hymn;
   activeParts: Record<VoicePart, boolean>;
   currentBeat: number;
+  onSeek?: (beatMs: number) => void;
 }
 
-export default function SheetMusicView({ hymn, activeParts, currentBeat }: Props) {
-  const maxWidth = SCREEN_WIDTH - Spacing.md * 2;
+export default function SheetMusicView({ hymn, activeParts, currentBeat, onSeek }: Props) {
+  const maxWidth = SCREEN_WIDTH - Spacing.lg * 2;
   const numVerses = hymn.verses.length;
   const keySig = hymn.keySignature;
   const keyInfo = KEY_ACCIDENTALS[keySig] || { count: 0, type: 'sharp' as const };
@@ -467,30 +717,68 @@ export default function SheetMusicView({ hymn, activeParts, currentBeat }: Props
 
   const lyricsBaseY = TREBLE_TOP + STAFF_H + trebleStemBelow + LYRICS_GAP;
 
-  const sopranoNotes = hymn.voiceParts.soprano.notes;
+  // Build unified measures across all parts
+  const { measures: unifiedMeasures, partMeasures } = useMemo(
+    () => buildUnifiedMeasures(hymn),
+    [hymn]
+  );
 
   // Build systems with variable usable width
   const systems = useMemo(() => {
-    const measures = buildMeasures(sopranoNotes);
     const result: SystemLayout[] = [];
-    let remaining = [...measures];
+    let remaining = [...unifiedMeasures];
+    let globalOffset = 0;
     let isFirst = true;
 
     while (remaining.length > 0) {
       const width = isFirst ? usableWidth : usableWidthSubsequent;
       const batch = buildSystemsFromMeasures(remaining, width);
       if (batch.length === 0) break;
-      result.push(batch[0]);
-      const usedCount = batch[0].measures.length;
+      // Fix measureStartIdx relative to global
+      const sys = batch[0];
+      sys.measureStartIdx += globalOffset;
+      result.push(sys);
+      const usedCount = sys.measures.length;
+      globalOffset += usedCount;
       remaining = remaining.slice(usedCount);
       isFirst = false;
     }
     return result;
-  }, [sopranoNotes, usableWidth, usableWidthSubsequent]);
+  }, [unifiedMeasures, usableWidth, usableWidthSubsequent]);
 
   const tY = (midi: number) => noteY(midi, TREBLE_TOP, TREBLE_REF);
   const bY = (midi: number) => noteY(midi, bassTop, BASS_REF);
 
+  // Build a unified beat timeline from ALL active voice parts for highlight tracking.
+  // Each entry is { startMs, endMs } — the highlight covers whichever note is
+  // sounding at the current time across any active voice.
+  const allBeatEvents = useMemo(() => {
+    const bps = hymn.tempo / 60;
+    const events: { startMs: number; endMs: number }[] = [];
+    const seen = new Set<string>();
+    const parts: VoicePart[] = ['soprano', 'alto', 'tenor', 'bass'];
+    for (const part of parts) {
+      if (!activeParts[part]) continue;
+      let b = 0;
+      for (const n of hymn.voiceParts[part].notes) {
+        if (!n.isRest && n.midi !== 0) {
+          const startMs = (b / bps) * 1000;
+          const endMs = ((b + n.duration) / bps) * 1000;
+          const key = `${Math.round(startMs)}-${Math.round(endMs)}`;
+          if (!seen.has(key)) {
+            events.push({ startMs, endMs });
+            seen.add(key);
+          }
+        }
+        b += n.duration;
+      }
+    }
+    events.sort((a, b) => a.startMs - b.startMs);
+    return events;
+  }, [hymn, activeParts]);
+
+  // Beat positions based on soprano for lyrics alignment
+  const sopranoNotes = hymn.voiceParts.soprano.notes;
   const beatPositions = useMemo(() => {
     const arr: number[] = [];
     let b = 0;
@@ -498,32 +786,65 @@ export default function SheetMusicView({ hymn, activeParts, currentBeat }: Props
     return arr;
   }, [sopranoNotes]);
 
-  // Pre-compute note X positions for tie/slur lookups
-  const noteXMap = useMemo(() => {
-    const map = new Map<number, { x: number; systemIdx: number }>();
-    systems.forEach((sys, si) => {
+  // Build a lookup for seek: maps X pixel ranges to beat times, per system
+  const systemSeekMaps = useMemo(() => {
+    return systems.map((sys, si) => {
+      const isFirstSystem = si === 0;
+      const sysPreambleW = isFirstSystem ? preambleW : subsequentPreambleW;
       const sf = sys.stretchFactor;
-      const startX = si === 0 ? preambleW : subsequentPreambleW;
-      let mx = startX;
-      sys.measures.forEach((measure) => {
+      const entries: { x: number; startMs: number }[] = [];
+      let mx = sysPreambleW;
+      const bps = hymn.tempo / 60;
+
+      sys.measures.forEach((measure, mi) => {
+        const unifiedMeasureIdx = sys.measureStartIdx + mi;
         const mw = (measure.naturalWidth + BAR_CLEARANCE) * sf;
         const noteAreaStart = mx + BAR_CLEARANCE / 2;
         const noteAreaWidth = mw - BAR_CLEARANCE;
-        const beatScale = noteAreaWidth / Math.max(measure.beats, 0.5);
-        let beatOffset = 0;
-        for (let ni = 0; ni < measure.count; ni++) {
-          const globalIdx = measure.startIdx + ni;
-          const note = sopranoNotes[globalIdx];
-          if (!note) continue;
-          const nx = noteAreaStart + beatOffset * beatScale + (note.duration * beatScale) / 2;
-          map.set(globalIdx, { x: nx, systemIdx: si });
-          beatOffset += note.duration;
+        const parts: VoicePart[] = ['soprano', 'alto', 'tenor', 'bass'];
+
+        for (const part of parts) {
+          const pm = partMeasures[part][unifiedMeasureIdx];
+          if (!pm) continue;
+          const positions = computePartNotePositions(
+            hymn.voiceParts[part].notes, pm, noteAreaStart, noteAreaWidth, measure.beats
+          );
+          for (const { x: nx, noteIdx: gIdx } of positions) {
+            const note = hymn.voiceParts[part].notes[gIdx];
+            if (!note || note.isRest || note.midi === 0) continue;
+            let beatPos = 0;
+            for (let k = 0; k < gIdx; k++) beatPos += hymn.voiceParts[part].notes[k].duration;
+            entries.push({ x: nx, startMs: (beatPos / bps) * 1000 });
+          }
         }
         mx += mw;
       });
+
+      entries.sort((a, b) => a.x - b.x);
+      // Deduplicate by similar X
+      const deduped: { x: number; startMs: number }[] = [];
+      for (const e of entries) {
+        if (deduped.length === 0 || Math.abs(deduped[deduped.length - 1].x - e.x) > 2) {
+          deduped.push(e);
+        }
+      }
+      return deduped;
     });
-    return map;
-  }, [systems, sopranoNotes, preambleW, subsequentPreambleW]);
+  }, [systems, hymn, preambleW, subsequentPreambleW, partMeasures]);
+
+  const handleSeek = useCallback((systemIdx: number, touchX: number) => {
+    if (!onSeek) return;
+    const seekMap = systemSeekMaps[systemIdx];
+    if (!seekMap || seekMap.length === 0) return;
+    // Find the closest note X to the touch position
+    let closest = seekMap[0];
+    let minDist = Math.abs(touchX - closest.x);
+    for (let i = 1; i < seekMap.length; i++) {
+      const dist = Math.abs(touchX - seekMap[i].x);
+      if (dist < minDist) { minDist = dist; closest = seekMap[i]; }
+    }
+    onSeek(closest.startMs);
+  }, [onSeek, systemSeekMaps]);
 
   return (
     <View style={styles.container}>
@@ -548,9 +869,15 @@ export default function SheetMusicView({ hymn, activeParts, currentBeat }: Props
         const notesStartX = sysPreambleW;
 
         return (
-          <View key={si} style={styles.systemContainer}>
+          <View key={si} style={styles.systemContainer}
+            onStartShouldSetResponder={() => !!onSeek}
+            onMoveShouldSetResponder={() => !!onSeek}
+            onResponderGrant={(e) => handleSeek(si, e.nativeEvent.locationX)}
+            onResponderMove={(e) => handleSeek(si, e.nativeEvent.locationX)}
+          >
             <Svg width={maxWidth} height={systemH} viewBox={`0 0 ${maxWidth} ${systemH}`}>
 
+              {/* Staff lines */}
               {[0, 1, 2, 3, 4].map(i => (
                 <G key={`sl${i}`}>
                   <Line x1={STAFF_PAD_LEFT} y1={TREBLE_TOP + i * LINE_SP}
@@ -562,12 +889,15 @@ export default function SheetMusicView({ hymn, activeParts, currentBeat }: Props
                 </G>
               ))}
 
+              {/* System brace line */}
               <Line x1={STAFF_PAD_LEFT} y1={TREBLE_TOP} x2={STAFF_PAD_LEFT} y2={bassTop + STAFF_H}
                 stroke={STAFF_COLOR} strokeWidth={2.5} />
 
+              {/* Clefs */}
               <TrebleClef x={clefX} staffTop={TREBLE_TOP} />
               <BassClef x={clefX} staffTop={bassTop} />
 
+              {/* Key signature */}
               {keyInfo.count > 0 && (
                 <G>
                   <KeySigAccidentals x={keySigStartX + KEY_SIG_NOTE_W / 2} staffTop={TREBLE_TOP} keySig={keySig} clef="treble" />
@@ -575,6 +905,7 @@ export default function SheetMusicView({ hymn, activeParts, currentBeat }: Props
                 </G>
               )}
 
+              {/* Time signature (first system only) */}
               {isFirstSystem && (
                 <G>
                   <TimeSig x={timeSigX} staffTop={TREBLE_TOP} sig={hymn.timeSignature} />
@@ -582,206 +913,349 @@ export default function SheetMusicView({ hymn, activeParts, currentBeat }: Props
                 </G>
               )}
 
+              {/* Notes, ties, slurs, barlines */}
               {(() => {
                 let mx = notesStartX;
                 const allEls: React.ReactElement[] = [];
 
                 sys.measures.forEach((measure, mi) => {
+                  const unifiedMeasureIdx = sys.measureStartIdx + mi;
                   const mw = (measure.naturalWidth + BAR_CLEARANCE) * sf;
                   const noteAreaStart = mx + BAR_CLEARANCE / 2;
                   const noteAreaWidth = mw - BAR_CLEARANCE;
-                  const beatScale = noteAreaWidth / Math.max(measure.beats, 0.5);
 
-                  let beatOffset = 0;
-                  for (let ni = 0; ni < measure.count; ni++) {
-                    const globalIdx = measure.startIdx + ni;
-                    const soprNote = sopranoNotes[globalIdx];
-                    if (!soprNote) continue;
+                  // Compute per-part note positions within this measure
+                  const partPositions: Record<VoicePart, { x: number; noteIdx: number }[]> = {
+                    soprano: [],
+                    alto: [],
+                    tenor: [],
+                    bass: [],
+                  };
+                  const parts: VoicePart[] = ['soprano', 'alto', 'tenor', 'bass'];
+                  for (const part of parts) {
+                    const pm = partMeasures[part][unifiedMeasureIdx];
+                    if (pm) {
+                      partPositions[part] = computePartNotePositions(
+                        hymn.voiceParts[part].notes, pm, noteAreaStart, noteAreaWidth, measure.beats
+                      );
+                    }
+                  }
 
-                    const nx = noteAreaStart + beatOffset * beatScale + (soprNote.duration * beatScale) / 2;
-                    beatOffset += soprNote.duration;
-
-                    const bp = beatPositions[globalIdx];
-                    if (bp !== undefined) {
-                      const bps = hymn.tempo / 60;
-                      const beatMs = (bp / bps) * 1000;
-                      const nextMs = ((bp + soprNote.duration) / bps) * 1000;
-                      if (currentBeat >= beatMs && currentBeat < nextMs) {
-                        allEls.push(
-                          <Rect key={`hl-${globalIdx}`}
-                            x={nx - NOTE_RX - 4} y={TREBLE_TOP - 4}
-                            width={NOTE_RX * 2 + 8} height={bassTop + STAFF_H - TREBLE_TOP + 8}
-                            fill={Colors.highlight} rx={3} />
-                        );
+                  // Playback highlight — uses unified beat timeline (all active parts)
+                  // Collect all note X positions in this measure for potential highlight
+                  const bps = hymn.tempo / 60;
+                  const measureNoteXs: { x: number; startMs: number; endMs: number }[] = [];
+                  for (const part of parts) {
+                    if (!activeParts[part]) continue;
+                    for (const { x: nx, noteIdx: gIdx } of partPositions[part]) {
+                      const note = hymn.voiceParts[part].notes[gIdx];
+                      if (!note || note.isRest || note.midi === 0) continue;
+                      // Compute absolute beat position for this note
+                      let beatPos = 0;
+                      for (let k = 0; k < gIdx; k++) {
+                        beatPos += hymn.voiceParts[part].notes[k].duration;
                       }
+                      const startMs = (beatPos / bps) * 1000;
+                      const endMs = ((beatPos + note.duration) / bps) * 1000;
+                      measureNoteXs.push({ x: nx, startMs, endMs });
+                    }
+                  }
+                  // Find the currently active note(s) and draw highlight
+                  if (currentBeat > 0) {
+                    const activeNotes = measureNoteXs.filter(
+                      n => currentBeat >= n.startMs && currentBeat < n.endMs
+                    );
+                    if (activeNotes.length > 0) {
+                      // Use the leftmost X of all active notes
+                      const hlX = Math.min(...activeNotes.map(n => n.x));
+                      allEls.push(
+                        <Rect key={`hl-${mi}-${Math.round(currentBeat)}`}
+                          x={hlX - NOTE_RX - 4} y={TREBLE_TOP - 4}
+                          width={NOTE_RX * 2 + 8} height={bassTop + STAFF_H - TREBLE_TOP + 8}
+                          fill={Colors.highlight} rx={3} />
+                      );
+                    }
+                  }
+
+                  // Helper to render notes for a voice part
+                  const renderPartNotes = (
+                    partKey: VoicePart,
+                    partNotes: Note[],
+                    positions: { x: number; noteIdx: number }[],
+                    yFn: (midi: number) => number,
+                    staffTop: number,
+                    stemUp: boolean,
+                    color: string,
+                    pairedPartKey?: VoicePart,
+                  ) => {
+                    if (!activeParts[partKey]) return;
+
+                    // Collect paired part positions for collision detection
+                    const pairedPositions = pairedPartKey ? partPositions[pairedPartKey] : [];
+                    const pairedNotes = pairedPartKey ? hymn.voiceParts[pairedPartKey].notes : [];
+
+                    // Track which notes are in beam groups (skip individual flags for those)
+                    const beamGroups = collectBeamGroups(positions, partNotes);
+                    const beamedNoteIndices = new Set<number>();
+                    for (const bg of beamGroups) {
+                      for (const ni of bg.noteIndices) beamedNoteIndices.add(ni);
                     }
 
-                    const renderTie = (
-                      partKey: string,
-                      note: Note,
-                      nextNoteGetter: () => Note | undefined,
-                      yFn: (m: number) => number,
-                      color: string,
-                      above: boolean,
-                    ) => {
-                      // Render tie (connects to immediate next note)
+                    for (const { x: nx, noteIdx: globalIdx } of positions) {
+                      const note = partNotes[globalIdx];
+                      if (!note) continue;
+                      const nt = getNoteType(note);
+
+                      if (note.isRest || note.midi === 0) {
+                        allEls.push(
+                          <RestGlyph key={`${partKey}r${globalIdx}`}
+                            x={nx} staffTop={staffTop} noteType={nt} />
+                        );
+                        continue;
+                      }
+
+                      let noteX = nx;
+                      const noteYPos = yFn(note.midi);
+
+                      // Check collision with paired part at same beat position
+                      if (pairedPartKey && activeParts[pairedPartKey]) {
+                        for (const pp of pairedPositions) {
+                          if (Math.abs(pp.x - nx) < 2) {
+                            const pairedNote = pairedNotes[pp.noteIdx];
+                            if (pairedNote && !pairedNote.isRest && pairedNote.midi !== 0) {
+                              // offset1 = this voice's offset, offset2 = paired voice's offset
+                              const { offset1 } = computeNoteOffset(note.midi, pairedNote.midi, stemUp);
+                              noteX = nx + offset1;
+                            }
+                            break;
+                          }
+                        }
+                      }
+
+                      allEls.push(<LedgerLines key={`${partKey}ll${globalIdx}`} x={noteX} y={noteYPos} staffTop={staffTop} />);
+
+                      // If note is in a beam group, render just the head (no flag, no stem — beam handles it)
+                      if (beamedNoteIndices.has(globalIdx)) {
+                        const filled = !isOpen(nt);
+                        allEls.push(
+                          <G key={`${partKey}n${globalIdx}`}>
+                            <Ellipse cx={noteX} cy={noteYPos} rx={NOTE_RX} ry={NOTE_RY}
+                              fill={filled ? color : 'none'} stroke={color}
+                              strokeWidth={filled ? 0.6 : 1.5} rotation={-15} origin={`${noteX},${noteYPos}`} />
+                            {hasDot(nt) && <Ellipse cx={noteX + DOT_OFFSET} cy={noteYPos - 1} rx={1.8} ry={1.8} fill={color} />}
+                          </G>
+                        );
+                      } else {
+                        allEls.push(
+                          <NoteGlyph key={`${partKey}n${globalIdx}`}
+                            x={noteX} y={noteYPos} noteType={nt} color={color} stemUp={stemUp} />
+                        );
+                      }
+
+                      // Tie
                       if (note.tieToNext) {
-                        const nextNote = nextNoteGetter();
+                        const nextNote = partNotes[globalIdx + 1];
                         if (nextNote && nextNote.midi !== 0) {
-                          const nextPos = noteXMap.get(globalIdx + 1);
-                          if (nextPos && nextPos.systemIdx === si) {
+                          // Find next note's X position
+                          let nextX: number | undefined;
+                          // Check current measure first
+                          for (const p of positions) {
+                            if (p.noteIdx === globalIdx + 1) { nextX = p.x; break; }
+                          }
+                          // Check next measure in same system
+                          if (nextX === undefined && mi + 1 < sys.measures.length) {
+                            const nextMeasureIdx = unifiedMeasureIdx + 1;
+                            const nextPm = partMeasures[partKey][nextMeasureIdx];
+                            if (nextPm) {
+                              const nextMw = (sys.measures[mi + 1].naturalWidth + BAR_CLEARANCE) * sf;
+                              const nextNoteAreaStart = mx + mw + BAR_CLEARANCE / 2;
+                              const nextNoteAreaWidth = nextMw - BAR_CLEARANCE;
+                              const nextPositions = computePartNotePositions(
+                                partNotes, nextPm, nextNoteAreaStart, nextNoteAreaWidth, sys.measures[mi + 1].beats
+                              );
+                              for (const p of nextPositions) {
+                                if (p.noteIdx === globalIdx + 1) { nextX = p.x; break; }
+                              }
+                            }
+                          }
+                          if (nextX !== undefined) {
                             const y1 = yFn(note.midi);
                             const y2 = yFn(nextNote.midi);
-                            const offset = above ? -NOTE_RY - 3 : NOTE_RY + 3;
+                            const offset = stemUp ? -NOTE_RY - 3 : NOTE_RY + 3;
                             allEls.push(
                               <CurveLine
                                 key={`tie-${partKey}-${globalIdx}`}
-                                x1={nx + NOTE_RX}
+                                x1={noteX + NOTE_RX}
                                 y1={y1 + offset}
-                                x2={nextPos.x - NOTE_RX}
+                                x2={nextX - NOTE_RX}
                                 y2={y2 + offset}
-                                above={above}
+                                above={stemUp}
                                 color={color}
                               />
                             );
                           }
                         }
                       }
-                    };
 
-                    // Render slur (connects from slurStart to slurEnd, may span multiple notes)
-                    const renderSlur = (
-                      partKey: string,
-                      partNotes: Note[],
-                      yFn: (m: number) => number,
-                      color: string,
-                      above: boolean,
-                    ) => {
-                      const note = partNotes[globalIdx];
-                      if (!note || !note.slurStart) return;
-                      // Find the note with slurEnd
-                      let endIdx = globalIdx + 1;
-                      while (endIdx < partNotes.length) {
-                        if (partNotes[endIdx].slurEnd) break;
-                        endIdx++;
+                      // Slur
+                      if (note.slurStart) {
+                        let endIdx = globalIdx + 1;
+                        while (endIdx < partNotes.length) {
+                          if (partNotes[endIdx].slurEnd) break;
+                          endIdx++;
+                        }
+                        if (endIdx < partNotes.length) {
+                          // Find end X — could be in current or subsequent measure
+                          let endX: number | undefined;
+                          for (const p of positions) {
+                            if (p.noteIdx === endIdx) { endX = p.x; break; }
+                          }
+                          // Check subsequent measures in same system
+                          if (endX === undefined) {
+                            for (let fmi = mi + 1; fmi < sys.measures.length; fmi++) {
+                              const fMeasureIdx = unifiedMeasureIdx + (fmi - mi);
+                              const fPm = partMeasures[partKey][fMeasureIdx];
+                              if (!fPm) continue;
+                              // Compute the measure X offset
+                              let fMx = notesStartX;
+                              for (let k = 0; k < fmi; k++) {
+                                fMx += (sys.measures[k].naturalWidth + BAR_CLEARANCE) * sf;
+                              }
+                              const fMw = (sys.measures[fmi].naturalWidth + BAR_CLEARANCE) * sf;
+                              const fNoteAreaStart = fMx + BAR_CLEARANCE / 2;
+                              const fNoteAreaWidth = fMw - BAR_CLEARANCE;
+                              const fPositions = computePartNotePositions(
+                                partNotes, fPm, fNoteAreaStart, fNoteAreaWidth, sys.measures[fmi].beats
+                              );
+                              for (const p of fPositions) {
+                                if (p.noteIdx === endIdx) { endX = p.x; break; }
+                              }
+                              if (endX !== undefined) break;
+                            }
+                          }
+                          if (endX !== undefined) {
+                            const endNote = partNotes[endIdx];
+                            if (endNote && endNote.midi !== 0) {
+                              const y1 = yFn(note.midi);
+                              const y2 = yFn(endNote.midi);
+                              const offset = stemUp ? -NOTE_RY - 5 : NOTE_RY + 5;
+                              allEls.push(
+                                <CurveLine
+                                  key={`slur-${partKey}-${globalIdx}`}
+                                  x1={noteX + NOTE_RX}
+                                  y1={y1 + offset}
+                                  x2={endX - NOTE_RX}
+                                  y2={y2 + offset}
+                                  above={stemUp}
+                                  color={color}
+                                />
+                              );
+                            }
+                          }
+                        }
                       }
-                      if (endIdx >= partNotes.length) return;
-                      const endPos = noteXMap.get(endIdx);
-                      if (!endPos || endPos.systemIdx !== si) return;
-                      const startNote = partNotes[globalIdx];
-                      const endNote = partNotes[endIdx];
-                      if (!startNote || startNote.midi === 0 || !endNote || endNote.midi === 0) return;
-                      const y1 = yFn(startNote.midi);
-                      const y2 = yFn(endNote.midi);
-                      const offset = above ? -NOTE_RY - 5 : NOTE_RY + 5;
+                    }
+
+                    // Render beam groups
+                    for (const bg of beamGroups) {
+                      const bgXs: number[] = [];
+                      const bgYs: number[] = [];
+                      const bgNotes: Note[] = [];
+                      for (let i = 0; i < bg.noteIndices.length; i++) {
+                        const ni = bg.noteIndices[i];
+                        bgXs.push(bg.xs[i]);
+                        bgYs.push(yFn(partNotes[ni].midi));
+                        bgNotes.push(partNotes[ni]);
+                      }
                       allEls.push(
-                        <CurveLine
-                          key={`slur-${partKey}-${globalIdx}`}
-                          x1={nx + NOTE_RX}
-                          y1={y1 + offset}
-                          x2={endPos.x - NOTE_RX}
-                          y2={y2 + offset}
-                          above={above}
-                          color={color}
-                        />
+                        <BeamGroup
+                          key={`beam-${partKey}-${bg.noteIndices[0]}`}
+                          xs={bgXs} ys={bgYs} stemUp={stemUp}
+                          color={color} notes={bgNotes} />
                       );
-                    };
-
-                    if (activeParts.soprano) {
-                      const sn = hymn.voiceParts.soprano.notes[globalIdx];
-                      if (sn) {
-                        const nt = getNoteType(sn);
-                        if (sn.isRest || sn.midi === 0) {
-                          allEls.push(<RestGlyph key={`sr${globalIdx}`} x={nx} staffTop={TREBLE_TOP} noteType={nt} />);
-                        } else {
-                          const sy = tY(sn.midi);
-                          allEls.push(<LedgerLines key={`sll${globalIdx}`} x={nx} y={sy} staffTop={TREBLE_TOP} />);
-                          allEls.push(<NoteGlyph key={`sn${globalIdx}`} x={nx} y={sy} noteType={nt} color={VOICE_COLORS.soprano} stemUp={true} />);
-                          renderTie('s', sn, () => hymn.voiceParts.soprano.notes[globalIdx + 1], tY, VOICE_COLORS.soprano, true);
-                          renderSlur('s', hymn.voiceParts.soprano.notes, tY, VOICE_COLORS.soprano, true);
-                        }
-                      }
                     }
 
-                    if (activeParts.alto) {
-                      const an = hymn.voiceParts.alto.notes[globalIdx];
-                      if (an) {
-                        const nt = getNoteType(an);
-                        if (an.isRest || an.midi === 0) {
-                          allEls.push(<RestGlyph key={`ar${globalIdx}`} x={nx + 2} staffTop={TREBLE_TOP} noteType={nt} />);
-                        } else {
-                          const ay = tY(an.midi);
-                          allEls.push(<LedgerLines key={`all${globalIdx}`} x={nx} y={ay} staffTop={TREBLE_TOP} />);
-                          allEls.push(<NoteGlyph key={`an${globalIdx}`} x={nx} y={ay} noteType={nt} color={VOICE_COLORS.alto} stemUp={false} />);
-                          renderTie('a', an, () => hymn.voiceParts.alto.notes[globalIdx + 1], tY, VOICE_COLORS.alto, false);
-                          renderSlur('a', hymn.voiceParts.alto.notes, tY, VOICE_COLORS.alto, false);
-                        }
+                    // Render triplet brackets
+                    // Look for groups of 3 notes where total duration equals 2 beats of the base
+                    // (or where beamGroup marks them as triplets)
+                    // Simple heuristic: 3 notes with equal unusual durations (e.g., 0.667)
+                    for (let i = 0; i < positions.length - 2; i++) {
+                      const n1 = partNotes[positions[i].noteIdx];
+                      const n2 = partNotes[positions[i + 1].noteIdx];
+                      const n3 = partNotes[positions[i + 2].noteIdx];
+                      if (!n1 || !n2 || !n3) continue;
+                      // Check for triplet: 3 equal-duration notes whose total is a round number
+                      // e.g., three notes of duration 1/3 each = 1 beat total
+                      const totalDur = n1.duration + n2.duration + n3.duration;
+                      const avgDur = totalDur / 3;
+                      const isTriplet = (
+                        Math.abs(n1.duration - avgDur) < 0.01 &&
+                        Math.abs(n2.duration - avgDur) < 0.01 &&
+                        Math.abs(n3.duration - avgDur) < 0.01 &&
+                        // Total should be a "round" number: 1, 2, etc.
+                        Math.abs(totalDur - Math.round(totalDur)) < 0.05 &&
+                        // And each note's duration is non-standard
+                        Math.abs(avgDur * 3 - Math.round(avgDur * 3)) > 0.05
+                      );
+                      if (isTriplet) {
+                        const x1 = positions[i].x;
+                        const x2 = positions[i + 2].x;
+                        const topY = stemUp
+                          ? Math.min(yFn(n1.midi), yFn(n2.midi), yFn(n3.midi)) - STEM_LEN - 4
+                          : Math.max(yFn(n1.midi), yFn(n2.midi), yFn(n3.midi)) + STEM_LEN + 4;
+                        allEls.push(
+                          <TripletBracket
+                            key={`trip-${partKey}-${positions[i].noteIdx}`}
+                            x1={x1} x2={x2} y={topY} above={stemUp} />
+                        );
+                        i += 2; // Skip past this triplet
                       }
                     }
+                  };
 
-                    if (activeParts.tenor) {
-                      const tn = hymn.voiceParts.tenor.notes[globalIdx];
-                      if (tn) {
-                        const nt = getNoteType(tn);
-                        if (tn.isRest || tn.midi === 0) {
-                          allEls.push(<RestGlyph key={`tr${globalIdx}`} x={nx} staffTop={bassTop} noteType={nt} />);
-                        } else {
-                          const ty2 = bY(tn.midi);
-                          allEls.push(<LedgerLines key={`tll${globalIdx}`} x={nx} y={ty2} staffTop={bassTop} />);
-                          allEls.push(<NoteGlyph key={`tn${globalIdx}`} x={nx} y={ty2} noteType={nt} color={VOICE_COLORS.tenor} stemUp={true} />);
-                          renderTie('t', tn, () => hymn.voiceParts.tenor.notes[globalIdx + 1], bY, VOICE_COLORS.tenor, true);
-                          renderSlur('t', hymn.voiceParts.tenor.notes, bY, VOICE_COLORS.tenor, true);
-                        }
+                  // Render treble staff parts (soprano stems up, alto stems down)
+                  renderPartNotes('soprano', hymn.voiceParts.soprano.notes, partPositions.soprano,
+                    tY, TREBLE_TOP, true, VOICE_COLORS.soprano, 'alto');
+                  renderPartNotes('alto', hymn.voiceParts.alto.notes, partPositions.alto,
+                    tY, TREBLE_TOP, false, VOICE_COLORS.alto, 'soprano');
+
+                  // Render bass staff parts (tenor stems up, bass stems down)
+                  renderPartNotes('tenor', hymn.voiceParts.tenor.notes, partPositions.tenor,
+                    bY, bassTop, true, VOICE_COLORS.tenor, 'bass');
+                  renderPartNotes('bass', hymn.voiceParts.bass.notes, partPositions.bass,
+                    bY, bassTop, false, VOICE_COLORS.bass, 'tenor');
+
+                  // Lyrics (based on soprano note positions)
+                  for (const { x: nx, noteIdx: globalIdx } of partPositions.soprano) {
+                    const sn = hymn.voiceParts.soprano.notes[globalIdx];
+                    if (sn && !sn.isRest && sn.midi !== 0) {
+                      if (sn.syllable) {
+                        allEls.push(
+                          <SvgText key={`ly1-${globalIdx}`}
+                            x={nx} y={lyricsBaseY + LYRICS_ROW_H * 0.85}
+                            fontSize={LYRICS_FONT} fill={Colors.text}
+                            textAnchor="middle" fontFamily="serif">
+                            {sn.syllable}
+                          </SvgText>
+                        );
                       }
-                    }
-
-                    if (activeParts.bass) {
-                      const bn = hymn.voiceParts.bass.notes[globalIdx];
-                      if (bn) {
-                        const nt = getNoteType(bn);
-                        if (bn.isRest || bn.midi === 0) {
-                          allEls.push(<RestGlyph key={`br${globalIdx}`} x={nx + 2} staffTop={bassTop} noteType={nt} />);
-                        } else {
-                          const by = bY(bn.midi);
-                          allEls.push(<LedgerLines key={`bll${globalIdx}`} x={nx} y={by} staffTop={bassTop} />);
-                          allEls.push(<NoteGlyph key={`bn${globalIdx}`} x={nx} y={by} noteType={nt} color={VOICE_COLORS.bass} stemUp={false} />);
-                          renderTie('b', bn, () => hymn.voiceParts.bass.notes[globalIdx + 1], bY, VOICE_COLORS.bass, false);
-                          renderSlur('b', hymn.voiceParts.bass.notes, bY, VOICE_COLORS.bass, false);
-                        }
-                      }
-                    }
-
-                    {
-                      const sn = hymn.voiceParts.soprano.notes[globalIdx];
-                      if (sn && !sn.isRest && sn.midi !== 0) {
-                        if (sn.syllable) {
+                      if (sn.verseSyllables) {
+                        Object.entries(sn.verseSyllables).forEach(([vn, syl]) => {
+                          const row = parseInt(vn, 10);
                           allEls.push(
-                            <SvgText key={`ly1-${globalIdx}`}
-                              x={nx} y={lyricsBaseY + LYRICS_ROW_H * 0.85}
-                              fontSize={LYRICS_FONT} fill={Colors.text}
+                            <SvgText key={`ly${vn}-${globalIdx}`}
+                              x={nx} y={lyricsBaseY + (row - 1) * LYRICS_ROW_H + LYRICS_ROW_H * 0.85}
+                              fontSize={LYRICS_FONT} fill={Colors.textSecondary}
                               textAnchor="middle" fontFamily="serif">
-                              {sn.syllable}
+                              {syl}
                             </SvgText>
                           );
-                        }
-                        if (sn.verseSyllables) {
-                          Object.entries(sn.verseSyllables).forEach(([vn, syl]) => {
-                            const row = parseInt(vn, 10);
-                            allEls.push(
-                              <SvgText key={`ly${vn}-${globalIdx}`}
-                                x={nx} y={lyricsBaseY + (row - 1) * LYRICS_ROW_H + LYRICS_ROW_H * 0.85}
-                                fontSize={LYRICS_FONT} fill={Colors.textSecondary}
-                                textAnchor="middle" fontFamily="serif">
-                                {syl}
-                              </SvgText>
-                            );
-                          });
-                        }
+                        });
                       }
                     }
                   }
 
-                  // Barline at END of measure (separate treble/bass)
+                  // Barline at END of measure
                   const barX = mx + mw;
                   const isLastMeasureOfLastSystem = (si === systems.length - 1) && (mi === sys.measures.length - 1);
                   if (!isLastMeasureOfLastSystem) {
@@ -802,6 +1276,7 @@ export default function SheetMusicView({ hymn, activeParts, currentBeat }: Props
                   mx += mw;
                 });
 
+                // Final double barline
                 if (si === systems.length - 1) {
                   const endX = mx;
                   allEls.push(

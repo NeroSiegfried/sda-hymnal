@@ -121,6 +121,12 @@ export default function HymnDetailScreen() {
     setPositionMs(0);
   };
 
+  const handleSeek = useCallback(async (ms: number) => {
+    if (!engineRef.current) return;
+    setPositionMs(ms);
+    await engineRef.current.seek(ms);
+  }, []);
+
   if (!hymn) {
     return (
       <View style={styles.errorContainer}>
@@ -151,7 +157,7 @@ export default function HymnDetailScreen() {
           headerLeft: () => (
             <TouchableOpacity
               onPress={() => router.canGoBack() ? router.back() : router.replace('/')}
-              style={{ paddingRight: 16 }}
+              style={{ paddingLeft: 8, paddingRight: 16 }}
             >
               <Ionicons name="arrow-back" size={24} color={Colors.textLight} />
             </TouchableOpacity>
@@ -160,6 +166,7 @@ export default function HymnDetailScreen() {
             <TouchableOpacity
               onPress={() => toggleFavourite(hymn.number)}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              style={{ paddingRight: 8 }}
             >
               <Ionicons
                 name={isFavourite(hymn.number) ? 'heart' : 'heart-outline'}
@@ -208,7 +215,7 @@ export default function HymnDetailScreen() {
         {/* Main Content Area */}
         <ScrollView style={styles.contentArea} contentContainerStyle={styles.contentContainer}>
           {viewMode === 'sheet' ? (
-            <SheetMusicView hymn={hymn} activeParts={activeParts} currentBeat={positionMs} />
+            <SheetMusicView hymn={hymn} activeParts={activeParts} currentBeat={positionMs} onSeek={handleSeek} />
           ) : (
             <LyricsView hymn={hymn} />
           )}
@@ -252,7 +259,8 @@ const styles = StyleSheet.create({
   },
   modeToggle: {
     flexDirection: 'row',
-    margin: Spacing.md,
+    marginHorizontal: Spacing.lg,
+    marginVertical: Spacing.md,
     backgroundColor: Colors.surfaceAlt,
     borderRadius: BorderRadius.lg,
     padding: 4,
@@ -286,7 +294,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   contentContainer: {
-    paddingHorizontal: Spacing.md,
+    paddingHorizontal: Spacing.lg,
     paddingBottom: Spacing.md,
   },
   controlsArea: {
@@ -295,7 +303,7 @@ const styles = StyleSheet.create({
     borderTopColor: Colors.border,
     paddingBottom: 34, // Safe area for bottom
     paddingTop: Spacing.sm,
-    paddingHorizontal: Spacing.md,
+    paddingHorizontal: Spacing.lg,
     elevation: 8,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: -3 },

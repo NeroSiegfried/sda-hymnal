@@ -27,15 +27,19 @@ export default function VoicePartSelector({ activeParts, onToggle }: Props) {
               key={key}
               style={[
                 styles.partButton,
-                isActive && { backgroundColor: color, borderColor: color },
+                isActive && {
+                  borderColor: color,
+                  backgroundColor: color + '15',
+                },
               ]}
               onPress={() => onToggle(key)}
               activeOpacity={0.7}
             >
+              <View style={[styles.accentBar, { backgroundColor: isActive ? color : 'transparent' }]} />
               <Text
                 style={[
                   styles.partAbbrev,
-                  isActive && styles.partAbbrevActive,
+                  isActive && { color },
                 ]}
               >
                 {abbrev}
@@ -43,7 +47,7 @@ export default function VoicePartSelector({ activeParts, onToggle }: Props) {
               <Text
                 style={[
                   styles.partLabel,
-                  isActive && styles.partLabelActive,
+                  isActive && { color },
                 ]}
               >
                 {label}
@@ -80,21 +84,26 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: Colors.border,
     backgroundColor: Colors.surface,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  accentBar: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 3,
+    borderTopLeftRadius: BorderRadius.md,
+    borderBottomLeftRadius: BorderRadius.md,
   },
   partAbbrev: {
     fontSize: FontSize.lg,
     fontWeight: '800',
     color: Colors.textSecondary,
   },
-  partAbbrevActive: {
-    color: Colors.textLight,
-  },
   partLabel: {
     fontSize: FontSize.xs,
     color: Colors.textMuted,
     marginTop: 2,
-  },
-  partLabelActive: {
-    color: Colors.textLight,
   },
 });
