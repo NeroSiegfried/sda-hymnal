@@ -52,7 +52,7 @@ interface NovaConfig {
  */
 async function getConfig(): Promise<NovaConfig> {
   const creds = await getAwsCredentials();
-  if (!creds || !creds.accessKeyId || !creds.secretAccessKey) {
+  if (!creds || (!creds.accessKeyId && !creds.secretAccessKey)) {
     throw new Error(
       'AWS credentials not configured.\n\n' +
       'Go to the Create tab → "AWS Settings" to enter your credentials.'
@@ -274,7 +274,7 @@ export interface NovaResponse {
 export async function isNovaConfigured(): Promise<boolean> {
   try {
     const creds = await getAwsCredentials();
-    return !!(creds?.accessKeyId && creds?.secretAccessKey);
+    return !!(creds?.accessKeyId || creds?.secretAccessKey);
   } catch {
     return false;
   }
@@ -364,11 +364,43 @@ export async function novaMultimodal(req: NovaMultimodalRequest): Promise<NovaRe
 
 /** Internal: call the Bedrock Runtime Converse endpoint */
 async function callConverse(body: ConverseRequest, config: NovaConfig): Promise<NovaResponse> {
-  const host = `bedrock-runtime.${config.region}.amazonaws.com`;
   const path = `/model/${encodeURIComponent(body.modelId)}/converse`;
   const jsonBody = JSON.stringify(body);
 
-  const { url, headers } = await signRequest('POST', host, path, jsonBody, config);
+  let url: string;
+  let headers: Record<string, string>;
+
+  // Determine if region field contains a custom proxy URL
+  const isProxyUrl = config.region.includes('.') && !config.region.match(/^[a-z]{2}-[a-z]+-\d$/);
+
+  if (isProxyUrl) {
+    // Custom proxy / gateway mode: send key as both x-api-key and Bearer
+    const host = config.region.replace(/\/$/, '');
+    const protocol = host.startsWith('http') ? '' : 'https://';
+    url = `${protocol}${host}${path}`;
+    headers = {
+      'Content-Type': 'application/json',
+      'x-api-key': config.accessKeyId,
+      'Authorization': `Bearer ${config.accessKeyId}`,
+    };
+  } else if (config.accessKeyId && config.secretAccessKey) {
+    // Standard AWS Signature V4 mode (both keys present)
+    const host = `bedrock-runtime.${config.region}.amazonaws.com`;
+    const signed = await signRequest('POST', host, path, jsonBody, config);
+    url = signed.url;
+    headers = signed.headers;
+  } else {
+    // Single key against raw AWS endpoint — this won't work
+    throw new Error(
+      'AWS Bedrock requires both an Access Key ID and a Secret Access Key for authentication.\n\n' +
+      'If you only have a single API key, enter it in the Access Key ID field and put your proxy/gateway URL ' +
+      'in the Region field (e.g. "https://my-proxy.example.com").\n\n' +
+      'Go to Create → AWS Settings to update your credentials.'
+    );
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 60000); // 60-second timeout
 
   let res: Response;
   try {
@@ -376,8 +408,14 @@ async function callConverse(body: ConverseRequest, config: NovaConfig): Promise<
       method: 'POST',
       headers,
       body: jsonBody,
+      signal: controller.signal as any,
     });
+    clearTimeout(timeoutId);
   } catch (e: any) {
+    clearTimeout(timeoutId);
+    if (e.name === 'AbortError') {
+      throw new Error('Connection timed out. The AI took too long to respond or the proxy is unreachable.');
+    }
     throw new Error(
       'Network error connecting to Amazon Bedrock.\n' +
       'Check your internet connection and AWS region.\n\n' +
@@ -387,6 +425,15 @@ async function callConverse(body: ConverseRequest, config: NovaConfig): Promise<
 
   if (!res.ok) {
     const errText = await res.text();
+    if (res.status === 400) {
+      throw new Error(
+        'Bad request (400). This usually means:\n' +
+        '1. The model ID is incorrect or not available in your region\n' +
+        '2. The request body is malformed\n' +
+        '3. You are using a single API key against AWS Bedrock directly (use both Access Key + Secret Key, or enter a proxy URL in Region)\n\n' +
+        `Details: ${errText}`
+      );
+    }
     if (res.status === 403) {
       throw new Error(
         'Access denied. Check that:\n' +

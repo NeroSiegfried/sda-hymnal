@@ -51,17 +51,8 @@ export default function AwsSettingsScreen() {
   }, [credentials]);
 
   const handleSave = async () => {
-    if (!accessKeyId.trim()) {
-      Alert.alert('Missing Field', 'Access Key ID is required.');
-      return;
-    }
-    if (!secretAccessKey.trim()) {
-      Alert.alert('Missing Field', 'Secret Access Key is required.');
-      return;
-    }
-    // Basic format validation
-    if (!/^[A-Z0-9]{16,128}$/i.test(accessKeyId.trim())) {
-      Alert.alert('Invalid Format', 'Access Key ID should be 16–128 alphanumeric characters (e.g. AKIAIOSFODNN7EXAMPLE).');
+    if (!accessKeyId.trim() && !secretAccessKey.trim()) {
+      Alert.alert('Missing Field', 'Please enter at least one credential field.');
       return;
     }
 
@@ -72,7 +63,7 @@ export default function AwsSettingsScreen() {
         accessKeyId: accessKeyId.trim(),
         secretAccessKey: secretAccessKey.trim(),
       });
-      Alert.alert('Saved!', 'AWS credentials stored securely on this device.', [
+      Alert.alert('Saved!', 'AWS credentials stored securely on this device.\n\nNote: Standard AWS Bedrock requires BOTH an Access Key ID and a Secret Access Key. If you only received a single API Key (e.g. from a hackathon proxy), please ensure your backend proxy is configured properly, otherwise AWS Bedrock calls may fail.', [
         { text: 'OK', onPress: () => router.back() },
       ]);
     } catch (e: any) {
@@ -164,7 +155,8 @@ export default function AwsSettingsScreen() {
 
         {/* Region */}
         <View style={styles.section}>
-          <Text style={styles.label}>AWS Region</Text>
+          <Text style={styles.label}>AWS Region / Proxy URL</Text>
+          <Text style={styles.helpText}>Select a standard AWS region, or type a custom proxy URL below.</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
             <View style={styles.chipRow}>
               {REGIONS.map(r => (
@@ -178,11 +170,24 @@ export default function AwsSettingsScreen() {
               ))}
             </View>
           </ScrollView>
+          <TextInput
+            style={[styles.input, { marginTop: Spacing.sm }]}
+            value={region}
+            onChangeText={setRegion}
+            placeholder="us-east-1 or https://my-proxy.example.com"
+            placeholderTextColor={Colors.textMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
         </View>
 
         {/* Access Key ID */}
         <View style={styles.section}>
-          <Text style={styles.label}>Access Key ID</Text>
+          <Text style={styles.label}>Access Key ID / API Key</Text>
+          <Text style={styles.helpText}>
+            Standard AWS: paste your IAM Access Key ID.
+            Proxy/Gateway: paste your single API key here and enter the proxy URL above.
+          </Text>
           <TextInput
             style={styles.input}
             value={accessKeyId}
@@ -197,7 +202,7 @@ export default function AwsSettingsScreen() {
 
         {/* Secret Access Key */}
         <View style={styles.section}>
-          <Text style={styles.label}>Secret Access Key</Text>
+          <Text style={styles.label}>Secret Access Key (Optional)</Text>
           <View style={styles.secretRow}>
             <TextInput
               style={[styles.input, styles.secretInput]}
@@ -330,6 +335,12 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 1,
     marginBottom: 6,
+  },
+  helpText: {
+    fontSize: FontSize.xs,
+    color: Colors.textMuted,
+    marginBottom: Spacing.sm,
+    fontStyle: 'italic',
   },
 
   /* Steps */

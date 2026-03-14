@@ -9,6 +9,12 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
+import * as FileSystem from 'expo-file-system';
+import { novaMultimodal, isNovaConfigured } from './nova';
+
+/* ══════════════════════════════════════════════════════════════
+   TYPES & CONSTANTS
+   ══════════════════════════════════════════════════════════════ */
 
 const OCR_PROVIDER_STORAGE = '@sda_hymnal_ocr_provider';
 
@@ -100,13 +106,13 @@ export async function getOcrProvider(): Promise<OcrProvider> {
 /** Check if the currently selected provider has an API key configured */
 export async function isOcrConfigured(): Promise<boolean> {
   const provider = await getOcrProvider();
+
   if (provider === 'nova') {
-    // Nova uses .env credentials, not a stored API key
-    const { isNovaConfigured } = await import('./nova');
     return isNovaConfigured();
   }
-  const key = await getOcrApiKey();
-  return !!key && key.length > 0;
+
+  const key = await getOcrApiKeyForProvider(provider);
+  return !!key && key.trim().length > 0;
 }
 
 /** Get all provider keys (for the settings modal) */
@@ -152,18 +158,14 @@ async function imageToBase64(uri: string): Promise<string> {
     });
   }
 
-  // Native: use expo-file-system SDK 54 File.base64()
-  const { File } = await import('expo-file-system');
-  const file = new File(uri);
-  const b64 = await file.base64();
+  // Native: fallback to robust expo-file-system implementation
+  const b64 = await FileSystem.readAsStringAsync(uri, {
+    encoding: 'base64', // Literal string fallback to avoid type issues
+  });
   return `data:image/jpeg;base64,${b64}`;
 }
 
-/* ══════════════════════════════════════════════════════════════
-   SYSTEM PROMPT
-   ══════════════════════════════════════════════════════════════ */
-
-const SYSTEM_PROMPT = `You are a music transcription expert. Analyze the provided sheet music image and extract the musical notation into structured data.
+const SYSTEM_PROMPT = `You are a highly skilled music transcriber. Analyze the provided sheet music image and extract the musical notation into structured data.
 
 Output ONLY valid JSON (no markdown fences, no explanation) with this schema:
 {
@@ -707,8 +709,6 @@ export async function recognizeSheetMusic(imageUri: string): Promise<OcrResult> 
    ══════════════════════════════════════════════════════════════ */
 
 async function recognizeWithNova(imageBase64: string): Promise<OcrResult> {
-  const { novaMultimodal } = await import('./nova');
-
   // Strip data: prefix to get raw base64
   let raw = imageBase64;
   const m = raw.match(/^data:image\/\w+;base64,(.+)$/);

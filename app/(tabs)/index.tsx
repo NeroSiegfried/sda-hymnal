@@ -1,19 +1,14 @@
 import { useState, useMemo } from 'react';
-import {
-  View,
-  Text,
-  TextInput,
-  FlatList,
-  TouchableOpacity,
-  StyleSheet,
-} from 'react-native';
+import { View, Text, TextInput, FlatList, TouchableOpacity } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { hymns } from '../../src/data/hymns';
 import { useFavourites } from '../../src/store/favourites';
 import { useCustomHymns } from '../../src/store/customHymns';
-import { Colors, Spacing, FontSize, BorderRadius } from '../../src/constants/theme';
+import { Colors } from '../../src/constants/theme';
 import { Hymn } from '../../src/types';
+import AppShell from '../../src/components/AppShell';
+import { layout, list, form, text, badge, btn, empty, util } from '../../src/styles';
 
 export default function HymnsScreen() {
   const [searchQuery, setSearchQuery] = useState('');
@@ -37,25 +32,25 @@ export default function HymnsScreen() {
 
   const renderItem = ({ item }: { item: Hymn }) => (
     <TouchableOpacity
-      style={styles.hymnItem}
+      style={list.item}
       onPress={() => router.push(`/hymn/${item.number}`)}
       activeOpacity={0.7}
     >
-      <View style={styles.hymnNumber}>
-        <Text style={styles.hymnNumberText}>{item.number}</Text>
+      <View style={[badge.circle, badge.circleMd, badge.primaryBg, util.mr16]}>
+        <Text style={[text.caption, text.light, text.bold]}>{item.number}</Text>
       </View>
-      <View style={styles.hymnInfo}>
-        <Text style={styles.hymnTitle} numberOfLines={1}>
+      <View style={list.itemBody}>
+        <Text style={[text.body, text.semibold]} numberOfLines={1}>
           {item.title}
         </Text>
         {item.author && (
-          <Text style={styles.hymnAuthor} numberOfLines={1}>
+          <Text style={[text.caption, util.mt4]} numberOfLines={1}>
             {item.author}
           </Text>
         )}
       </View>
       <TouchableOpacity
-        style={styles.favButton}
+        style={btn.icon}
         onPress={() => toggleFavourite(item.number)}
         hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
       >
@@ -69,137 +64,45 @@ export default function HymnsScreen() {
   );
 
   return (
-    <View style={styles.container}>
-      {/* Search Bar */}
-      <View style={styles.searchContainer}>
-        <Ionicons name="search" size={20} color={Colors.textMuted} style={styles.searchIcon} />
-        <TextInput
-          style={styles.searchInput}
-          placeholder="Search by number, title, or lyrics..."
-          placeholderTextColor={Colors.textMuted}
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          autoCorrect={false}
-          clearButtonMode="while-editing"
+    <AppShell>
+      <View style={layout.screen}>
+        <View style={form.searchBar}>
+          <Ionicons name="search" size={18} color={Colors.textMuted} style={form.searchIcon} />
+          <TextInput
+            style={form.searchInput}
+            placeholder="Search by number, title, or lyrics..."
+            placeholderTextColor={Colors.textMuted}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            autoCorrect={false}
+            clearButtonMode="while-editing"
+          />
+          {searchQuery.length > 0 && (
+            <TouchableOpacity onPress={() => setSearchQuery('')} style={btn.clearSearch}>
+              <Ionicons name="close-circle" size={18} color={Colors.textMuted} />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        <Text style={[text.muted, util.ph16, util.mb4, util.letterSpacing]}>
+          {filtered.length} hymn{filtered.length !== 1 ? 's' : ''}
+        </Text>
+
+        <FlatList
+          data={filtered}
+          keyExtractor={(item) => item.number.toString()}
+          renderItem={renderItem}
+          contentContainerStyle={list.content}
+          showsVerticalScrollIndicator={false}
+          ListEmptyComponent={
+            <View style={empty.container}>
+              <Ionicons name="search-outline" size={48} color={Colors.textMuted} />
+              <Text style={empty.title}>No hymns found</Text>
+              <Text style={empty.subtitle}>Try a different search term</Text>
+            </View>
+          }
         />
       </View>
-
-      {/* Results count */}
-      <Text style={styles.resultCount}>
-        {filtered.length} hymn{filtered.length !== 1 ? 's' : ''}
-      </Text>
-
-      {/* Hymn List */}
-      <FlatList
-        data={filtered}
-        keyExtractor={(item) => item.number.toString()}
-        renderItem={renderItem}
-        contentContainerStyle={styles.listContent}
-        showsVerticalScrollIndicator={false}
-        ListEmptyComponent={
-          <View style={styles.emptyContainer}>
-            <Ionicons name="search-outline" size={48} color={Colors.textMuted} />
-            <Text style={styles.emptyText}>No hymns found</Text>
-            <Text style={styles.emptySubtext}>Try a different search term</Text>
-          </View>
-        }
-      />
-    </View>
+    </AppShell>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
-  searchContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Colors.surface,
-    margin: Spacing.md,
-    borderRadius: BorderRadius.lg,
-    paddingHorizontal: Spacing.md,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-  },
-  searchIcon: {
-    marginRight: Spacing.sm,
-  },
-  searchInput: {
-    flex: 1,
-    paddingVertical: Spacing.md,
-    fontSize: FontSize.lg,
-    color: Colors.text,
-  },
-  resultCount: {
-    paddingHorizontal: Spacing.md,
-    paddingBottom: Spacing.xs,
-    fontSize: FontSize.sm,
-    color: Colors.textMuted,
-  },
-  listContent: {
-    paddingHorizontal: Spacing.md,
-    paddingBottom: Spacing.xxl,
-  },
-  hymnItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Colors.surface,
-    padding: Spacing.md,
-    marginBottom: Spacing.sm,
-    borderRadius: BorderRadius.md,
-    borderWidth: 1,
-    borderColor: Colors.border,
-  },
-  hymnNumber: {
-    width: 48,
-    height: 48,
-    borderRadius: BorderRadius.round,
-    backgroundColor: Colors.primary,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: Spacing.md,
-  },
-  hymnNumberText: {
-    color: Colors.textLight,
-    fontWeight: '700',
-    fontSize: FontSize.md,
-  },
-  hymnInfo: {
-    flex: 1,
-  },
-  hymnTitle: {
-    fontSize: FontSize.lg,
-    fontWeight: '600',
-    color: Colors.text,
-  },
-  hymnAuthor: {
-    fontSize: FontSize.sm,
-    color: Colors.textSecondary,
-    marginTop: 2,
-  },
-  favButton: {
-    padding: Spacing.sm,
-  },
-  emptyContainer: {
-    alignItems: 'center',
-    paddingTop: 60,
-  },
-  emptyText: {
-    fontSize: FontSize.xl,
-    fontWeight: '600',
-    color: Colors.textSecondary,
-    marginTop: Spacing.md,
-  },
-  emptySubtext: {
-    fontSize: FontSize.md,
-    color: Colors.textMuted,
-    marginTop: Spacing.xs,
-  },
-});

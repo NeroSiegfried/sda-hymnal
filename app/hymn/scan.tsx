@@ -287,23 +287,24 @@ function ApiKeyModal({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [keys, setKeys] = useState<Record<'openai' | 'google' | 'groq', string>>({
-    openai: '', google: '', groq: '',
+  const [keys, setKeys] = useState<Record<'openai' | 'google' | 'groq' | 'nova', string>>({
+    openai: '', google: '', groq: '', nova: '',
   });
   const [provider, setProviderLocal] = useState<OcrProvider>('groq');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (visible) {
-      getAllOcrApiKeys().then(setKeys);
+      getAllOcrApiKeys().then(k => setKeys(k as any));
       getOcrProvider().then((p: OcrProvider) => setProviderLocal(p));
     }
   }, [visible]);
 
   const handleSave = async () => {
+    // Note: Nova does not use the OCR API key store, but we allow selecting it
     const activeKey = keys[provider];
-    if (!activeKey.trim()) {
-      Alert.alert('Required', `Please enter an API key for ${provider === 'groq' ? 'Groq' : provider === 'openai' ? 'OpenAI' : 'Google'}.`);
+    if (provider !== 'nova' && !activeKey.trim()) {
+      Alert.alert('Required', `Please enter an API key for ${providerLabels[provider]}.`);
       return;
     }
     setSaving(true);
@@ -312,6 +313,7 @@ function ApiKeyModal({
         openai: keys.openai.trim(),
         google: keys.google.trim(),
         groq: keys.groq.trim(),
+        nova: keys.nova, // nova uses AWS Settings, so this is a no-op but keeps TS happy
       });
       await setOcrProvider(provider);
       onSaved();
@@ -324,20 +326,24 @@ function ApiKeyModal({
   };
 
   const handleClearProvider = async (p: OcrProvider) => {
-    await clearOcrApiKeyForProvider(p);
-    setKeys(prev => ({ ...prev, [p]: '' }));
+    if (p !== 'nova') {
+      await clearOcrApiKeyForProvider(p);
+      setKeys(prev => ({ ...prev, [p]: '' }));
+    }
   };
 
   const providerLabels: Record<OcrProvider, string> = {
     groq: 'Groq (Free)',
     openai: 'OpenAI',
     google: 'Google',
+    nova: 'Amazon Nova',
   };
 
   const providerHints: Record<OcrProvider, { placeholder: string; url: string }> = {
     groq: { placeholder: 'gsk_...', url: 'console.groq.com/keys' },
     openai: { placeholder: 'sk-...', url: 'platform.openai.com/api-keys' },
     google: { placeholder: 'AIza...', url: 'aistudio.google.com/apikey' },
+    nova: { placeholder: '(Configure AWS credentials in Create Tab)', url: 'AWS IAM Console' },
   };
 
   return (
@@ -352,56 +358,63 @@ function ApiKeyModal({
           </View>
 
           <Text style={sty.modalDesc}>
-            Configure API keys for each AI provider. Your keys are stored locally on your device.
-            Select which provider to use for scanning below.
+            Select the active AI provider to use for sheet music scanning and enter its API key.
           </Text>
 
-          <Text style={sty.label}>Active Provider</Text>
-          <View style={sty.providerRow}>
-            {(['groq', 'openai', 'google'] as OcrProvider[]).map(p => (
+          <View style={[sty.providerRow, { overflow: 'visible', flexWrap: 'wrap' }]}>
+            {(['groq', 'openai', 'google', 'nova'] as OcrProvider[]).map(p => (
               <TouchableOpacity
                 key={p}
-                style={[sty.providerBtn, provider === p && sty.providerBtnActive]}
+                style={[sty.providerBtn, provider === p && sty.providerBtnActive, { marginBottom: Spacing.xs, width: '48%' }]}
                 onPress={() => setProviderLocal(p)}
               >
                 <Text style={[sty.providerText, provider === p && sty.providerTextActive]}>
                   {providerLabels[p]}
                 </Text>
-                {keys[p].length > 0 && (
+                {((p !== 'nova' && keys[p].length > 0) || p === 'nova') && (
                   <Ionicons name="checkmark-circle" size={12} color={provider === p ? Colors.textLight : Colors.success} style={{ marginLeft: 4 }} />
                 )}
               </TouchableOpacity>
             ))}
           </View>
 
-          {/* Per-provider key inputs */}
-          {(['groq', 'openai', 'google'] as OcrProvider[]).map(p => (
-            <View key={p} style={{ marginBottom: Spacing.sm }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                <Text style={[sty.label, { marginBottom: 2 }]}>
-                  {providerLabels[p]} Key {provider === p ? '(active)' : ''}
-                </Text>
-                {keys[p].length > 0 && (
-                  <TouchableOpacity onPress={() => handleClearProvider(p)}>
-                    <Ionicons name="close-circle-outline" size={16} color={Colors.error} />
-                  </TouchableOpacity>
-                )}
-              </View>
-              <TextInput
-                style={[sty.input, provider === p && { borderColor: Colors.primary }]}
-                placeholder={providerHints[p].placeholder}
-                placeholderTextColor={Colors.textMuted}
-                value={keys[p]}
-                onChangeText={(v) => setKeys(prev => ({ ...prev, [p]: v }))}
-                autoCapitalize="none"
-                autoCorrect={false}
-                secureTextEntry
-              />
-              <Text style={[sty.modalHint, { marginTop: 2 }]}>
-                Get your key at {providerHints[p].url}
+          {/* Active provider key input (Tab Content) */}
+          <View style={{ marginBottom: Spacing.sm, marginTop: Spacing.md }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={[sty.label, { marginBottom: 2 }]}>
+                {providerLabels[provider]} Setup
               </Text>
+              {provider !== 'nova' && keys[provider].length > 0 && (
+                <TouchableOpacity onPress={() => handleClearProvider(provider)}>
+                  <Ionicons name="close-circle-outline" size={16} color={Colors.error} />
+                </TouchableOpacity>
+              )}
             </View>
-          ))}
+            {provider === 'nova' ? (
+              <View style={{ backgroundColor: Colors.surface, padding: Spacing.md, borderRadius: BorderRadius.md, borderWidth: 1, borderColor: Colors.border }}>
+                <Text style={{ fontSize: FontSize.sm, color: Colors.text, marginBottom: Spacing.sm }}>
+                  Amazon Nova uses the AWS credentials from the central AWS Settings. 
+                  To update your AWS keys, go back to the Create tab and tap "AWS Settings".
+                </Text>
+              </View>
+            ) : (
+              <>
+                <TextInput
+                  style={[sty.input, { borderColor: Colors.primary }]}
+                  placeholder={providerHints[provider].placeholder}
+                  placeholderTextColor={Colors.textMuted}
+                  value={keys[provider]}
+                  onChangeText={(v) => setKeys(prev => ({ ...prev, [provider]: v }))}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  secureTextEntry
+                />
+                <Text style={[sty.modalHint, { marginTop: 4 }]}>
+                  Get your key at {providerHints[provider].url}
+                </Text>
+              </>
+            )}
+          </View>
 
           <View style={sty.modalActions}>
             <TouchableOpacity
@@ -573,7 +586,10 @@ export default function ScanScreen() {
         const asset = result.assets[0];
         setImageUri(asset.uri);
         if (asset.width && asset.height) setImageAspect(asset.height / asset.width);
-        if (ocrConfigured) {
+        // Re-check at pick time in case user just configured credentials
+        const configured = await isOcrConfigured();
+        setOcrConfigured(configured);
+        if (configured) {
           runOcr(asset.uri);
         } else {
           setStep('transcribe');

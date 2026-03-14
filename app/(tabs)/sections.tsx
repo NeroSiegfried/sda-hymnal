@@ -1,10 +1,12 @@
-import { View, Text, FlatList, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, FlatList, TouchableOpacity } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { sections } from '../../src/data/sections';
 import { hymns } from '../../src/data/hymns';
-import { Colors, Spacing, FontSize, BorderRadius } from '../../src/constants/theme';
+import { Colors } from '../../src/constants/theme';
 import { HymnSection } from '../../src/types';
+import AppShell from '../../src/components/AppShell';
+import { layout, list, text, badge, row, util } from '../../src/styles';
 
 export default function SectionsScreen() {
   const router = useRouter();
@@ -14,23 +16,23 @@ export default function SectionsScreen() {
 
     return (
       <TouchableOpacity
-        style={styles.sectionItem}
+        style={[list.item, { borderColor: Colors.border }]}
         onPress={() => router.push(`/hymn/section?sectionId=${item.id}`)}
         activeOpacity={0.7}
       >
-        <View style={styles.sectionIcon}>
+        <View style={[badge.circle, badge.circleMd, { backgroundColor: Colors.highlight }, util.mr16]}>
           <Ionicons name="musical-notes" size={24} color={Colors.accent} />
         </View>
-        <View style={styles.sectionInfo}>
-          <Text style={styles.sectionName}>{item.name}</Text>
+        <View style={list.itemBody}>
+          <Text style={[text.heading]} numberOfLines={1}>{item.name}</Text>
           {item.description && (
-            <Text style={styles.sectionDesc} numberOfLines={1}>
+            <Text style={[text.caption, util.mt4]} numberOfLines={1}>
               {item.description}
             </Text>
           )}
         </View>
-        <View style={styles.countBadge}>
-          <Text style={styles.countText}>{count}</Text>
+        <View style={badge.count}>
+          <Text style={[text.caption, text.light, text.semibold]}>{count}</Text>
         </View>
         <Ionicons name="chevron-forward" size={20} color={Colors.textMuted} />
       </TouchableOpacity>
@@ -38,78 +40,19 @@ export default function SectionsScreen() {
   };
 
   return (
-    <View style={styles.container}>
-      <FlatList
-        data={sections}
-        keyExtractor={(item) => item.id}
-        renderItem={renderSection}
-        contentContainerStyle={styles.listContent}
-        showsVerticalScrollIndicator={false}
-        ListHeaderComponent={
-          <Text style={styles.header}>Browse by Theme</Text>
-        }
-      />
-    </View>
+    <AppShell>
+      <View style={layout.screen}>
+        <FlatList
+          data={sections}
+          keyExtractor={(item) => item.id}
+          renderItem={renderSection}
+          contentContainerStyle={[list.content, util.pv8]}
+          showsVerticalScrollIndicator={false}
+          ListHeaderComponent={
+            <Text style={[text.title, text.primary, util.mb16]}>Browse by Theme</Text>
+          }
+        />
+      </View>
+    </AppShell>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
-  listContent: {
-    padding: Spacing.md,
-    paddingBottom: Spacing.xxl,
-  },
-  header: {
-    fontSize: FontSize.xxl,
-    fontWeight: '700',
-    color: Colors.primary,
-    marginBottom: Spacing.md,
-  },
-  sectionItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Colors.surface,
-    padding: Spacing.md,
-    marginBottom: Spacing.sm,
-    borderRadius: BorderRadius.md,
-    borderWidth: 1,
-    borderColor: Colors.border,
-  },
-  sectionIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: BorderRadius.round,
-    backgroundColor: Colors.highlight,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: Spacing.md,
-  },
-  sectionInfo: {
-    flex: 1,
-  },
-  sectionName: {
-    fontSize: FontSize.lg,
-    fontWeight: '600',
-    color: Colors.text,
-  },
-  sectionDesc: {
-    fontSize: FontSize.sm,
-    color: Colors.textSecondary,
-    marginTop: 2,
-  },
-  countBadge: {
-    backgroundColor: Colors.primary,
-    borderRadius: BorderRadius.round,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    marginRight: Spacing.sm,
-  },
-  countText: {
-    color: Colors.textLight,
-    fontSize: FontSize.sm,
-    fontWeight: '600',
-  },
-});

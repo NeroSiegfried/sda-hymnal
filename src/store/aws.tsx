@@ -65,12 +65,12 @@ export async function getAwsCredentials(): Promise<AwsCredentials | null> {
       AsyncStorage.getItem(AWS_SECRET_KEY_KEY),
     ]);
 
-    if (!accessKeyId || !secretAccessKey) return null;
+    if (!accessKeyId && !secretAccessKey) return null;
 
     return {
       region: region || 'us-east-1',
-      accessKeyId,
-      secretAccessKey,
+      accessKeyId: accessKeyId || '',
+      secretAccessKey: secretAccessKey || '',
     };
   } catch (e) {
     console.warn('Failed to read AWS credentials:', e);
@@ -124,8 +124,8 @@ export function AwsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const handleSave = useCallback(async (creds: AwsCredentials) => {
-    if (!creds.accessKeyId.trim() || !creds.secretAccessKey.trim()) {
-      throw new Error('Access Key ID and Secret Access Key are required.');
+    if (!creds.accessKeyId.trim() && !creds.secretAccessKey.trim()) {
+      throw new Error('At least one of Access Key ID or Secret Access Key is required.');
     }
     await saveAwsCredentials(creds);
     setCredentials(creds);

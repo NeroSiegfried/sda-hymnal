@@ -1,15 +1,20 @@
 import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Alert } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { Colors, Spacing, FontSize, BorderRadius } from '../../src/constants/theme';
+import { Colors, Spacing, FontSize, BorderRadius, Shadows } from '../../src/constants/theme';
+import AppShell from '../../src/components/AppShell';
 import { useCustomHymns } from '../../src/store/customHymns';
 import { useAuth } from '../../src/store/auth';
 import { useSuggestions } from '../../src/store/suggestions';
 import { useAws } from '../../src/store/aws';
+import * as DocumentPicker from 'expo-document-picker';
+import * as Sharing from 'expo-sharing';
+import { File, Paths } from 'expo-file-system';
+import { importHymnsFromXml, exportHymnsToXml } from '../../src/utils/hymn-xml';
 
 export default function CreateTab() {
   const router = useRouter();
-  const { customHymns, deleteHymn } = useCustomHymns();
+  const { customHymns, deleteHymn, addHymn } = useCustomHymns();
   const { user } = useAuth();
   const { submitSuggestion } = useSuggestions();
   const { isConfigured: awsConfigured } = useAws();
@@ -49,7 +54,103 @@ export default function CreateTab() {
     );
   };
 
+  const handleImportXml = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ['application/xml', 'text/xml'],
+        copyToCacheDirectory: true,
+      });
+
+      if (result.canceled) return;
+
+      const picked = result.assets[0];
+      const file = new File(picked.uri);
+      const xmlString = await file.text();
+      const hymns = importHymnsFromXml(xmlString);
+
+      if (hymns.length === 0) {
+        Alert.alert('No Hymns', 'The XML file did not contain any hymns.');
+        return;
+      }
+
+      if (hymns.length === 1) {
+        Alert.alert(
+          'Import Hymn',
+          `Import "${hymns[0].title}"?`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Import',
+              onPress: async () => {
+                try {
+                  await addHymn(hymns[0]);
+                  Alert.alert('Success', 'Hymn imported successfully!');
+                } catch (e: any) {
+                  Alert.alert('Import Error', e.message);
+                }
+              },
+            },
+          ],
+        );
+      } else {
+        const titles = hymns.slice(0, 5).map(h => `• ${h.title}`).join('\n');
+        const extra = hymns.length > 5 ? `\n…and ${hymns.length - 5} more` : '';
+        Alert.alert(
+          `Import ${hymns.length} Hymns`,
+          `Found:\n${titles}${extra}\n\nImport all?`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Import All',
+              onPress: async () => {
+                try {
+                  let imported = 0;
+                  for (const h of hymns) {
+                    await addHymn(h);
+                    imported++;
+                  }
+                  Alert.alert('Success', `${imported} hymns imported!`);
+                } catch (e: any) {
+                  Alert.alert('Import Error', e.message);
+                }
+              },
+            },
+          ],
+        );
+      }
+    } catch (error: any) {
+      Alert.alert('Import Failed', 'Could not parse the XML file. ' + error.message);
+    }
+  };
+
+  const handleExportAll = async () => {
+    if (customHymns.length === 0) {
+      Alert.alert('No Hymns', 'You have no custom hymns to export.');
+      return;
+    }
+    try {
+      const xml = exportHymnsToXml(customHymns);
+      const filename = `sda_hymnal_collection_${customHymns.length}_hymns.xml`;
+      const file = new File(Paths.cache, filename);
+      file.create();
+      file.write(xml);
+
+      const isAvailable = await Sharing.isAvailableAsync();
+      if (!isAvailable) {
+        Alert.alert('Error', 'Sharing is not available on this device');
+        return;
+      }
+      await Sharing.shareAsync(file.uri, {
+        mimeType: 'text/xml',
+        dialogTitle: `Export ${customHymns.length} hymns`,
+      });
+    } catch (e: any) {
+      Alert.alert('Export Error', e.message);
+    }
+  };
+
   return (
+    <AppShell>
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.header}>
         <Text style={styles.title}>Create Hymns</Text>
@@ -73,12 +174,32 @@ export default function CreateTab() {
           onPress={() => router.push('/hymn/scan')}
         >
           <Ionicons name="camera-outline" size={32} color={Colors.accent} />
-          <Text style={styles.actionTitle}>Scan Image</Text>
-          <Text style={styles.actionDesc}>Transcribe from a photo of sheet music</Text>
+          <Text style={styles.actionTitle}>Scan Sheet</Text>
+          <Text style={styles.actionDesc}>Extract notes using AI</Text>
         </TouchableOpacity>
       </View>
 
-      {/* Nova AI Section */}
+      <View style={[styles.actionsRow, { marginTop: Spacing.md }]}>
+        <TouchableOpacity
+          style={styles.actionCard}
+          onPress={handleImportXml}
+        >
+          <Ionicons name="download-outline" size={28} color={Colors.accent} />
+          <Text style={styles.actionTitle}>Import XML</Text>
+          <Text style={styles.actionDesc}>Import one or many hymns</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.actionCard}
+          onPress={handleExportAll}
+        >
+          <Ionicons name="share-outline" size={28} color={Colors.accent} />
+          <Text style={styles.actionTitle}>Export All</Text>
+          <Text style={styles.actionDesc}>Share all custom hymns</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Advanced AWS Settings */}
       <View style={styles.novaSection}>
         <View style={styles.novaBadge}>
           <Ionicons name="sparkles" size={14} color={Colors.accent} />
@@ -166,6 +287,7 @@ export default function CreateTab() {
         </View>
       )}
     </ScrollView>
+    </AppShell>
   );
 }
 

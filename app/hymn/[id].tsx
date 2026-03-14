@@ -14,12 +14,15 @@ import { hymnMap } from '../../src/data/hymns';
 import { useFavourites } from '../../src/store/favourites';
 import { useCustomHymns } from '../../src/store/customHymns';
 import { createHymnAudioEngine, HymnAudioEngine } from '../../src/audio/engine';
-import { Colors, Spacing, FontSize, BorderRadius } from '../../src/constants/theme';
+import { Colors, Spacing, FontSize, BorderRadius, Shadows } from '../../src/constants/theme';
 import { VoicePart, ViewMode } from '../../src/types';
 import SheetMusicView from '../../src/components/SheetMusicView';
 import LyricsView from '../../src/components/LyricsView';
-import VoicePartSelector from '../../src/components/VoicePartSelector';
 import PlaybackControls from '../../src/components/PlaybackControls';
+
+import * as Sharing from 'expo-sharing';
+import { File, Paths } from 'expo-file-system';
+import { exportHymnToXml } from '../../src/utils/hymn-xml';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -65,7 +68,7 @@ export default function HymnDetailScreen() {
     const engine = createHymnAudioEngine();
     engineRef.current = engine;
 
-    engine.onStatusUpdate((pos, playing) => {
+    engine.onStatusUpdate((pos: number, playing: boolean) => {
       setPositionMs(pos);
       setIsPlaying(playing);
     });
@@ -98,6 +101,14 @@ export default function HymnDetailScreen() {
     prepareAudio();
   }, [prepareAudio]);
 
+  useEffect(() => {
+    return () => {
+      if (engineRef.current && (engineRef.current as any).destroy) {
+        (engineRef.current as any).destroy();
+      }
+    };
+  }, []);
+
   const togglePart = (part: VoicePart) => {
     setActiveParts(prev => ({ ...prev, [part]: !prev[part] }));
     // Stop playback when changing parts
@@ -128,6 +139,30 @@ export default function HymnDetailScreen() {
     setPositionMs(ms);
     await engineRef.current.seek(ms);
   }, []);
+
+  const handleExport = async () => {
+    if (!hymn) return;
+    try {
+      const xml = exportHymnToXml(hymn);
+      const filename = `hymn_${hymn.number}_${hymn.title.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.xml`;
+      const file = new File(Paths.cache, filename);
+      file.create();
+      file.write(xml);
+      
+      const isAvailable = await Sharing.isAvailableAsync();
+      if (!isAvailable) {
+        Alert.alert('Error', 'Sharing is not available on this device');
+        return;
+      }
+      
+      await Sharing.shareAsync(file.uri, {
+        mimeType: 'text/xml',
+        dialogTitle: `Export ${hymn.title}`,
+      });
+    } catch (e: any) {
+      Alert.alert('Error exporting hymn', e.message);
+    }
+  };
 
   if (!hymn) {
     return (
@@ -166,6 +201,14 @@ export default function HymnDetailScreen() {
           ),
           headerRight: () => (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 8 }}>
+              {/* Export Button */}
+              <TouchableOpacity
+                onPress={handleExport}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Ionicons name="share-outline" size={22} color={Colors.textLight} />
+              </TouchableOpacity>
+              
               {/* Clone button (available for all hymns) */}
               <TouchableOpacity
                 onPress={() => router.push(`/hymn/edit?id=${hymn.number}&clone=true`)}
@@ -200,62 +243,60 @@ export default function HymnDetailScreen() {
       <View style={styles.container}>
         {/* View Mode Toggle */}
         <View style={styles.modeToggle}>
-          <TouchableOpacity
-            style={[styles.modeButton, viewMode === 'sheet' && styles.modeButtonActive]}
-            onPress={() => setViewMode('sheet')}
-          >
-            <Ionicons
-              name="musical-notes"
-              size={18}
-              color={viewMode === 'sheet' ? Colors.textLight : Colors.primary}
-            />
-            <Text
-              style={[styles.modeButtonText, viewMode === 'sheet' && styles.modeButtonTextActive]}
+            <TouchableOpacity
+              style={[styles.modeButton, viewMode === 'sheet' && styles.modeButtonActive]}
+              onPress={() => setViewMode('sheet')}
             >
-              Sheet Music
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.modeButton, viewMode === 'lyrics' && styles.modeButtonActive]}
-            onPress={() => setViewMode('lyrics')}
-          >
-            <Ionicons
-              name="document-text"
-              size={18}
-              color={viewMode === 'lyrics' ? Colors.textLight : Colors.primary}
-            />
-            <Text
-              style={[styles.modeButtonText, viewMode === 'lyrics' && styles.modeButtonTextActive]}
+              <Ionicons
+                name="musical-notes"
+                size={16}
+                color={viewMode === 'sheet' ? Colors.textLight : Colors.primary}
+              />
+              <Text
+                style={[styles.modeButtonText, viewMode === 'sheet' && styles.modeButtonTextActive]}
+              >
+                Sheet Music
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.modeButton, viewMode === 'lyrics' && styles.modeButtonActive]}
+              onPress={() => setViewMode('lyrics')}
             >
-              Lyrics
-            </Text>
-          </TouchableOpacity>
-        </View>
+              <Ionicons
+                name="document-text"
+                size={16}
+                color={viewMode === 'lyrics' ? Colors.textLight : Colors.primary}
+              />
+              <Text
+                style={[styles.modeButtonText, viewMode === 'lyrics' && styles.modeButtonTextActive]}
+              >
+                Lyrics
+              </Text>
+            </TouchableOpacity>
+          </View>
 
-        {/* Main Content Area */}
-        <ScrollView style={styles.contentArea} contentContainerStyle={styles.contentContainer}>
-          {viewMode === 'sheet' ? (
-            <SheetMusicView hymn={hymn} activeParts={activeParts} currentBeat={positionMs} onSeek={handleSeek} />
-          ) : (
-            <LyricsView hymn={hymn} />
-          )}
-        </ScrollView>
+          {/* Main Content Area */}
+          <ScrollView style={styles.contentArea} contentContainerStyle={styles.contentContainer}>
+            {viewMode === 'sheet' ? (
+              <SheetMusicView hymn={hymn} activeParts={activeParts} currentBeat={positionMs} onSeek={handleSeek} />
+            ) : (
+              <LyricsView hymn={hymn} />
+            )}
+          </ScrollView>
 
-        {/* Bottom Controls */}
-        <View style={styles.controlsArea}>
-          {/* Voice Part Selector */}
-          <VoicePartSelector activeParts={activeParts} onToggle={togglePart} />
-
-          {/* Playback Controls */}
-          <PlaybackControls
-            isPlaying={isPlaying}
-            isLoading={isLoading}
-            positionMs={positionMs}
-            durationMs={durationMs}
-            onPlayPause={handlePlayPause}
-            onStop={handleStop}
-          />
-        </View>
+          {/* Compact Bottom Controls */}
+          <View style={styles.controlsArea}>
+            <PlaybackControls
+              isPlaying={isPlaying}
+              isLoading={isLoading}
+              positionMs={positionMs}
+              durationMs={durationMs}
+              onPlayPause={handlePlayPause}
+              onStop={handleStop}
+              activeParts={activeParts}
+              onTogglePart={togglePart}
+            />
+          </View>
       </View>
     </>
   );
@@ -279,11 +320,11 @@ const styles = StyleSheet.create({
   },
   modeToggle: {
     flexDirection: 'row',
-    marginHorizontal: Spacing.lg,
-    marginVertical: Spacing.md,
+    marginHorizontal: Spacing.md,
+    marginVertical: Spacing.sm,
     backgroundColor: Colors.surfaceAlt,
-    borderRadius: BorderRadius.lg,
-    padding: 4,
+    borderRadius: BorderRadius.xl,
+    padding: 3,
   },
   modeButton: {
     flex: 1,
@@ -291,19 +332,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     paddingVertical: Spacing.sm,
-    borderRadius: BorderRadius.md,
+    borderRadius: BorderRadius.lg,
     gap: 6,
   },
   modeButtonActive: {
     backgroundColor: Colors.primary,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.2,
-    shadowRadius: 2,
+    ...Shadows.sm,
   },
   modeButtonText: {
-    fontSize: FontSize.md,
+    fontSize: FontSize.sm,
     fontWeight: '600',
     color: Colors.primary,
   },
@@ -314,20 +351,16 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   contentContainer: {
-    paddingHorizontal: Spacing.lg,
+    paddingHorizontal: Spacing.md,
     paddingBottom: Spacing.md,
   },
   controlsArea: {
     backgroundColor: Colors.surface,
     borderTopWidth: 1,
-    borderTopColor: Colors.border,
-    paddingBottom: 34, // Safe area for bottom
-    paddingTop: Spacing.sm,
-    paddingHorizontal: Spacing.lg,
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -3 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
+    borderTopColor: Colors.borderLight,
+    paddingBottom: 34,
+    paddingTop: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+    ...Shadows.lg,
   },
 });

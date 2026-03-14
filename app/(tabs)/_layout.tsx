@@ -1,6 +1,16 @@
 import { Tabs } from 'expo-router';
+import { Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { Colors } from '../../src/constants/theme';
+import { Colors, Shadows } from '../../src/constants/theme';
+import HeaderUserButton from '../../src/components/HeaderUserButton';
+
+function TabHeaderRight() {
+  return (
+    <View style={{ paddingRight: 12 }}>
+      <HeaderUserButton />
+    </View>
+  );
+}
 
 export default function TabLayout() {
   return (
@@ -9,14 +19,33 @@ export default function TabLayout() {
         tabBarActiveTintColor: Colors.accent,
         tabBarInactiveTintColor: Colors.textMuted,
         tabBarStyle: {
-          backgroundColor: Colors.primary,
-          borderTopColor: Colors.primaryDark,
-          paddingBottom: 4,
-          height: 56,
+          backgroundColor: Colors.surface,
+          borderTopColor: Colors.borderLight,
+          borderTopWidth: 1,
+          paddingBottom: Platform.OS === 'ios' ? 20 : 4,
+          height: Platform.OS === 'ios' ? 76 : 56,
+          ...(Platform.OS === 'web' ? {
+            maxWidth: 900,
+            alignSelf: 'center',
+            width: '100%',
+            borderTopWidth: 0,
+            ...Shadows.md,
+          } as any : {}),
         },
-        headerStyle: { backgroundColor: Colors.primary },
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '600',
+          letterSpacing: 0.2,
+        },
+        headerStyle: {
+          backgroundColor: Colors.primary,
+          ...(Platform.OS === 'web' ? { borderBottomWidth: 0 } : {}),
+        },
         headerTintColor: Colors.textLight,
         headerTitleStyle: { fontWeight: '700', fontSize: 18 },
+        headerTitleAlign: 'center',
+        headerRight: () => <TabHeaderRight />,
+        sceneStyle: { backgroundColor: Colors.background },
       }}
     >
       <Tabs.Screen
